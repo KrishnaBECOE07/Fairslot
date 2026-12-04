@@ -23,6 +23,8 @@ Workers run independently over HTTP and pull only when they have a free slot. SQ
 
 The shared scheduler lock gives the replicas one dispatch order and serializes ledger mutations. Additional coordinators provide an available endpoint if one process fails. The live PostgreSQL benchmark holds worker capacity constant to measure the cost of coordinating through multiple processes. [Benchmark setup and results](../README.md#live-postgresql-benchmark)
 
+The coordinator resolves each bearer credential to a tenant, operator, or worker. Tenant admission counters, queue reservations, and registered worker slots share the durable ledger and its transaction boundary. Operators can request cancellation and replay a dead letter. Configured handlers run in worker processes and receive a cancellation signal and a deadline. [Operations guide](../README.md#secured-operation)
+
 ## Dispatch policy
 
 1. A tenant is eligible when it has a runnable job and an available concurrent lease slot. Delayed jobs stay outside the runnable set until their scheduled time.
@@ -56,13 +58,16 @@ The release should report estimated service fairness and real execution time sep
 | Mixed job costs | Estimated cost, rather than job count, follows configured weights over a sustained window. |
 | Priority and aging | Newly queued high-priority jobs advance within a tenant. Aged eligible work takes precedence. |
 | Worker process is lost | The lease expires, a fresh lease claims the retry, and the old worker cannot overwrite the outcome. |
+| Concurrent claims share a worker ID | Exactly two leases are issued when eight requests race through two coordinators for a two-slot worker. |
+| A tenant submits beyond quota | Admission returns 429, reserves capacity for valid retries, and preserves other tenants' ability to submit. |
+| Operators cancel or replay jobs | A running cancellation completes on worker acknowledgment or lease expiry. Concurrent replays create one linked job and keep the source failure. |
 | Coordinator restarts | Jobs, events, deduplication keys, and virtual service survive a clean restart. |
 | Large queue and multiple hosts | Real load and fault tests capture service shares, wait tails, contention, and recovery. This is a release gate for milestones 2–5. |
 
 ## Build order and release gates
 
 - **Storage and replicas.** SQLite and PostgreSQL share the ledger operations for submission, claim, renewal, completion, and sweeping. The PostgreSQL test starts two coordinators on the same ledger and stops one during active work. Measure contention under sustained load before considering partitioned scheduling.
-- **Operator controls.** Add scoped credentials before enabling multi-host access. Define quotas for outstanding jobs, request rates, and active leases separately. Make cancellation and dead-letter replay audited state transitions. Keep the original failure and the new attempt linked for troubleshooting.
+- **Operator controls.** Scoped credentials, tenant quotas, worker caps, cancellation, and replay are implemented. Extend operational metrics and tracing, and define a retention policy for completed jobs and their audit events.
 - **Capacity feedback.** Start with per-handler duration estimates and a fixed worker limit. Introduce feedback in an observation mode first. Compare its recommendations with the fixed baseline, then allow bounded changes with a cooldown and a manual override.
 - **Release workload.** Run equal-cost, mixed-cost, bursty, and failure-heavy workloads on fixed hardware with recorded inputs. Run each case with one and two coordinators. Publish the benchmark commands and raw results along with scheduler and database utilization. Include recovery after losing a worker and while restarting a coordinator during sustained load.
 

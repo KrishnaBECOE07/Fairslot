@@ -58,7 +58,8 @@ export function launchProcess(file, env, cleanups, stdout = 'ignore') {
 export async function startPostgresCoordinator(url, cleanups, { leaseMs = 6_000 } = {}) {
   const running = launchProcess('src/server.js', {
     FAIRSLOT_DATABASE_URL: url, FAIRSLOT_HOST: '127.0.0.1', FAIRSLOT_PORT: '0',
-    FAIRSLOT_KEY: '', FAIRSLOT_LEASE_MS: String(leaseMs), FAIRSLOT_AGING_MS: '30000',
+    FAIRSLOT_KEY: '', FAIRSLOT_CREDENTIALS_FILE: '', FAIRSLOT_PUBLIC_ORIGIN: '', FAIRSLOT_HANDLERS_MODULE: '',
+    FAIRSLOT_LEASE_MS: String(leaseMs), FAIRSLOT_AGING_MS: '30000',
   }, cleanups, 'pipe');
   const lines = createInterface({ input: running.child.stdout });
   try {

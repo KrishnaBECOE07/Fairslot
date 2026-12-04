@@ -1,17 +1,17 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
+import { loadCredentials, makeAuthenticator, requireRole } from './auth.js';
+import { defaultHandlers, loadHandlers } from './handlers.js';
 import { simulate } from './scenario.js';
-import { Store } from './store.js';
-import { ApiError, identifier, integer, normalizeJob, normalizeTenant, object } from './validation.js';
+import { jobStatuses, Store } from './store.js';
+import { ApiError, identifier, integer, normalizeJob, normalizeQuotas, normalizeTenant, object } from './validation.js';
 
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
-const statuses = ['queued', 'running', 'succeeded', 'dead_letter'];
 const localHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
 
 function json(response, status, body) {
@@ -40,10 +40,19 @@ async function readJson(request, limit = 65_536) {
   return object(body);
 }
 
-const sha256 = (value) => createHash('sha256').update(value).digest();
+function workerIdentity(principal, supplied) {
+  requireRole(principal, 'worker');
+  if (principal.role === 'worker') {
+    if (supplied !== undefined && supplied !== principal.id) throw new ApiError(403, 'Worker identity does not match the key.');
+    return principal.id;
+  }
+  return identifier(supplied, 'worker_id');
+}
 
-export function makeServer(store, { key = '', localOnly = true } = {}) {
-  const expectedKey = key ? sha256(`Bearer ${key}`) : null;
+export function makeServer(store, {
+  key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers,
+} = {}) {
+  const authenticate = makeAuthenticator(credentials, key);
   return createServer({ requestTimeout: 15_000 }, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -53,7 +62,7 @@ export function makeServer(store, { key = '', localOnly = true } = {}) {
     try {
       const origin = new URL(`http://${request.headers.host}`);
       if (localOnly && !localHosts.includes(origin.hostname)) throw new ApiError(403, 'Host is not allowed.');
-      if (request.headers.origin && request.headers.origin !== origin.origin) {
+      if (request.headers.origin && request.headers.origin !== (publicOrigin ?? origin.origin)) {
         throw new ApiError(403, 'Cross-origin requests are disabled.');
       }
       const url = new URL(request.url, origin);
@@ -66,31 +75,62 @@ export function makeServer(store, { key = '', localOnly = true } = {}) {
         return response.end(readFileSync(new URL(`../web/${file}`, import.meta.url)));
       }
       if (method === 'GET' && pathname === '/health') return json(response, 200, { status: 'ok' });
-      if (expectedKey && !timingSafeEqual(expectedKey, sha256(request.headers.authorization ?? ''))) {
-        throw new ApiError(401, 'A coordinator key is required.');
-      }
+      const principal = authenticate(request.headers.authorization);
+      const tenantId = principal.role === 'tenant' ? principal.id : undefined;
+      if (tenantId !== undefined) await store.consumeTenantRequest(tenantId);
 
       if (method === 'GET' && pathname === '/api/dashboard') {
+        requireRole(principal, 'operator');
         const filter = url.searchParams.get('status');
-        if (filter !== null && !statuses.includes(filter)) throw new ApiError(400, 'Unknown status filter.');
+        if (filter !== null && !jobStatuses.includes(filter)) throw new ApiError(400, 'Unknown status filter.');
         return json(response, 200, await store.dashboard(filter));
       }
       if (method === 'GET' && pathname === '/api/lab') {
+        requireRole(principal, 'operator');
         const bulk = integer(Number(url.searchParams.get('bulk') ?? 100_000), 100, 200_000, 'bulk');
         const workers = integer(Number(url.searchParams.get('workers') ?? 4), 1, 64, 'workers');
         return json(response, 200, simulate({ bulk, workers }));
       }
       if (method === 'POST' && pathname === '/api/tenants') {
+        requireRole(principal, 'operator');
         return json(response, 201, await store.addTenant(normalizeTenant(await readJson(request))));
       }
+      const quotas = pathname.match(/^\/api\/tenants\/([a-zA-Z0-9._-]+)\/quotas$/);
+      if (method === 'PATCH' && quotas) {
+        requireRole(principal, 'operator');
+        return json(response, 200, await store.updateQuotas(identifier(quotas[1], 'tenant_id'), normalizeQuotas(await readJson(request))));
+      }
       if (method === 'POST' && pathname === '/api/jobs') {
-        const result = await store.submit(normalizeJob(await readJson(request)));
+        requireRole(principal, 'tenant', 'operator');
+        const body = await readJson(request);
+        if (tenantId !== undefined) {
+          if (body.tenant_id !== undefined && body.tenant_id !== tenantId) {
+            throw new ApiError(403, 'This key can only submit for its own tenant.');
+          }
+          body.tenant_id = tenantId;
+        }
+        const result = await store.submit(normalizeJob(body, handlers));
         return json(response, result.created ? 201 : 200, result.job);
       }
       const detail = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9-]+)$/);
-      if (method === 'GET' && detail) return json(response, 200, await store.getJob(detail[1]));
+      if (method === 'GET' && detail) {
+        requireRole(principal, 'tenant', 'operator');
+        return json(response, 200, await store.getJob(detail[1], tenantId));
+      }
+      const action = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9-]+)\/(cancel|replay)$/);
+      if (method === 'POST' && action) {
+        requireRole(principal, 'operator');
+        const [, id, operation] = action;
+        if (operation === 'cancel') {
+          const job = await store.cancel(id, principal.id);
+          return json(response, job.status === 'running' ? 202 : 200, job);
+        }
+        const result = await store.replay(id, principal.id);
+        return json(response, result.created ? 201 : 200, result.job);
+      }
 
       if (method === 'POST' && pathname === '/api/demo') {
+        requireRole(principal, 'operator');
         await readJson(request);
         const jobs = [
           ['northstar', 90, 'wait', 0],
@@ -110,35 +150,45 @@ export function makeServer(store, { key = '', localOnly = true } = {}) {
         return json(response, 201, { queued: (await store.submitBatch(jobs)).length });
       }
       if (method === 'POST' && pathname === '/api/worker/v1/register') {
+        requireRole(principal, 'worker');
         const body = await readJson(request);
-        const worker = identifier(body.worker_id, 'worker_id');
+        const worker = workerIdentity(principal, body.worker_id);
         const slots = integer(body.slots, 1, 64, 'slots');
+        if (slots > principal.max_slots) throw new ApiError(403, 'Requested slots exceed this worker credential limit.');
         return json(response, 200, await store.registerWorker(worker, slots));
       }
       const workerRoute = pathname.match(/^\/api\/worker\/(?:v1\/)?(.+)$/)?.[1];
       if (method === 'POST' && workerRoute === 'claim') {
+        requireRole(principal, 'worker');
         const body = await readJson(request);
-        const job = await store.claim(identifier(body.worker_id, 'worker_id'));
+        const worker = workerIdentity(principal, body.worker_id);
+        const job = await store.claim(worker, { requireRegistration: principal.role === 'worker', maxSlots: principal.max_slots });
         if (job) return json(response, 200, job);
         response.writeHead(204);
         return response.end();
       }
       const lease = workerRoute?.match(/^jobs\/([a-zA-Z0-9-]+)\/(heartbeat|finish)$/);
       if (method === 'POST' && lease) {
+        requireRole(principal, 'worker');
         const [, id, operation] = lease;
         const body = await readJson(request, 131_072);
         const token = identifier(body.lease_token, 'lease_token');
-        if (operation === 'heartbeat') return json(response, 200, await store.heartbeat(id, token));
+        const worker = principal.role === 'worker' ? principal.id : undefined;
+        if (operation === 'heartbeat') return json(response, 200, await store.heartbeat(id, token, worker));
         if (typeof body.ok !== 'boolean') throw new ApiError(400, 'ok must be a boolean.');
         if (!body.ok && (typeof body.error !== 'string' || !body.error.trim() || body.error.length > 500 ||
             typeof body.retryable !== 'boolean')) {
           throw new ApiError(400, 'A failure requires an error message up to 500 characters and a retryable boolean.');
         }
-        return json(response, 200, await store.finish(id, token, body));
+        return json(response, 200, await store.finish(id, token, body, worker));
       }
       throw new ApiError(404, 'Route not found.');
     } catch (error) {
-      if (error instanceof ApiError) return json(response, error.status, { error: error.message });
+      if (error instanceof ApiError) {
+        if (error.status === 401) response.setHeader('WWW-Authenticate', 'Bearer');
+        if (error.retryAfter !== undefined) response.setHeader('Retry-After', error.retryAfter);
+        return json(response, error.status, { error: error.message });
+      }
       console.error(error);
       return json(response, 500, { error: 'Coordinator could not process the request.' });
     }
@@ -147,15 +197,22 @@ export function makeServer(store, { key = '', localOnly = true } = {}) {
 
 export function startCoordinator({
   host = '127.0.0.1', port = 4317, filename = resolve('data/fairslot.db'),
-  key = '', leaseMs = 6_000, agingMs = 30_000, store,
+  key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store,
 } = {}) {
   const localOnly = localHosts.includes(host);
-  if (!localOnly && !key) throw new Error('A FAIRSLOT_KEY is required for a non-loopback bind.');
+  if (!localOnly && !credentials) throw new Error('A FAIRSLOT_CREDENTIALS_FILE is required for a non-loopback bind.');
+  if (credentials && key) throw new Error('Clear the legacy FAIRSLOT_KEY when enabling scoped credentials.');
+  if (publicOrigin) {
+    const url = new URL(publicOrigin);
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== publicOrigin) {
+      throw new Error('FAIRSLOT_PUBLIC_ORIGIN must be an HTTP or HTTPS origin without a trailing slash.');
+    }
+  }
   if (!store) {
     if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true });
     store = new Store(filename, { leaseMs, agingMs });
   }
-  const server = makeServer(store, { key, localOnly });
+  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers });
   let sweeping = false;
   const sweeper = setInterval(async () => {
     if (sweeping) return;
@@ -183,6 +240,9 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     port: integer(Number(process.env.FAIRSLOT_PORT ?? 4317), 0, 65_535, 'FAIRSLOT_PORT'),
     filename: process.env.FAIRSLOT_DB,
     key: process.env.FAIRSLOT_KEY,
+    credentials: loadCredentials(process.env.FAIRSLOT_CREDENTIALS_FILE),
+    publicOrigin: process.env.FAIRSLOT_PUBLIC_ORIGIN,
+    handlers: await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE),
     leaseMs: integer(Number(process.env.FAIRSLOT_LEASE_MS ?? 6_000), 900, 300_000, 'FAIRSLOT_LEASE_MS'),
     agingMs: integer(Number(process.env.FAIRSLOT_AGING_MS ?? 30_000), 0, 3_600_000, 'FAIRSLOT_AGING_MS'),
   };

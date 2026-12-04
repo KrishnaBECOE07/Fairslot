@@ -42,8 +42,10 @@ function summarize(jobs, elapsed, parallelism) {
     assert.equal(job.attempts, 1);
     assert.deepEqual(job.result, { duration_ms: durationMs });
     assert.deepEqual(job.events.map(({ event }) => event), ['submitted', 'claimed', 'succeeded']);
-    const { dispatch, running, max_running } = job.events[1].details;
+    const { dispatch, running, max_running, worker_running, worker_slots } = job.events[1].details;
     assert.ok(running <= max_running, `Tenant cap exceeded for ${job.tenant_id}`);
+    assert.equal(worker_slots, slotsPerWorker);
+    assert.ok(worker_running > 0 && worker_running <= worker_slots, `Worker cap exceeded on dispatch ${dispatch}`);
     return { dispatch, job };
   }).sort((left, right) => left.dispatch - right.dispatch);
   for (const [index, { dispatch }] of dispatchOrder.entries()) assert.equal(dispatch, index + 1);
@@ -78,7 +80,7 @@ async function benchmark(coordinatorCount) {
     const start = performance.now();
     const workers = Array.from({ length: workerCount }, (_, index) => launchProcess('src/worker.js', {
       FAIRSLOT_URLS: selectCoordinator(index), FAIRSLOT_WORKER_ID: `benchmark-${index + 1}`,
-      FAIRSLOT_SLOTS: String(slotsPerWorker), FAIRSLOT_KEY: '',
+      FAIRSLOT_SLOTS: String(slotsPerWorker), FAIRSLOT_KEY: '', FAIRSLOT_WORKER_KEY: '', FAIRSLOT_HANDLERS_MODULE: '',
     }, cleanups));
 
     const elapsed = await Promise.race([
@@ -87,7 +89,7 @@ async function benchmark(coordinatorCount) {
           const { counts, dispatches } = await poll();
           assert.equal(counts.dead_letter, 0, 'A benchmark job exhausted its attempts.');
           if (counts.succeeded === workload.length) {
-            assert.deepEqual(counts, { queued: 0, running: 0, succeeded: workload.length, dead_letter: 0 });
+            assert.deepEqual(counts, { queued: 0, running: 0, succeeded: workload.length, dead_letter: 0, cancelled: 0 });
             assert.equal(dispatches, workload.length, 'A job was dispatched more than once.');
             return performance.now() - start;
           }

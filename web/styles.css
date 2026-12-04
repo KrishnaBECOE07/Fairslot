@@ -55,7 +55,7 @@ h2 { margin-bottom: 4px; font-size: 19px; letter-spacing: -.025em; line-height: 
 .secondary { color: var(--ink); border-color: var(--line); background: var(--surface-raised); }
 .secondary:hover { border-color: var(--faint); }
 
-.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+.summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .stat, .panel { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; }
 .stat { padding: 17px 19px 15px; }
 .stat-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
@@ -64,6 +64,7 @@ h2 { margin-bottom: 4px; font-size: 19px; letter-spacing: -.025em; line-height: 
 .mark.running { background: var(--blue); border-radius: 50%; }
 .mark.succeeded { background: var(--mint); }
 .mark.dead { background: var(--red); transform: rotate(45deg) scale(.8); }
+.mark.cancelled { border: 1px solid var(--muted); border-radius: 50%; }
 .stat strong { display: block; margin: 6px 0 0; font: 600 32px/1.25 var(--mono); letter-spacing: -.06em; }
 .stat p { margin: 5px 0 0; color: var(--faint); font-size: 12px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(285px, 1fr); gap: 18px; }
@@ -108,6 +109,8 @@ select, input { min-height: 38px; max-width: 100%; padding: 5px 10px; color: var
 .status[data-status="running"] { color: var(--blue); background: #83adeb20; }
 .status[data-status="succeeded"] { color: var(--mint); background: #69d6b11a; }
 .status[data-status="dead_letter"] { color: var(--red); background: #f38e871c; }
+.status[data-status="cancelling"] { color: var(--amber); background: #f7ba7118; }
+.status[data-status="cancelled"] { color: var(--muted); background: var(--surface-raised); }
 .empty { color: var(--muted); padding-block: 16px; }
 footer { display: flex; justify-content: space-between; gap: 12px; padding-block: 22px 30px; font: 11px var(--mono); color: var(--faint); }
 .footer-separator { color: var(--amber); margin-inline: 4px; }
@@ -127,6 +130,12 @@ footer { display: flex; justify-content: space-between; gap: 12px; padding-block
 .lab-results { margin: 18px 0 32px; }
 .improved { color: var(--mint); }
 .inline-status { color: var(--muted); margin: 12px 0; }
+.access-panel { max-width: 520px; margin: 64px auto; padding: clamp(18px, 4vw, 28px); }
+.access-panel h1 { font-size: clamp(25px, 4vw, 38px); margin-bottom: 20px; }
+.access-panel label { color: var(--muted); }
+.access-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
+.access-controls input { flex: 1; min-width: 0; }
+.access-panel .inline-status:empty { display: none; }
 
 dialog { width: min(640px, calc(100% - 32px)); max-height: 90dvh; padding: 0; color: var(--ink); background: var(--surface); border: 1px solid #46545d; border-radius: 12px; box-shadow: 0 18px 65px #0009; }
 dialog::backdrop { background: #090b0de0; }
@@ -135,6 +144,8 @@ dialog::backdrop { background: #090b0de0; }
 .detail-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; margin: 0 0 23px; }
 .detail-meta dt { color: var(--muted); font-size: 12px; }
 .detail-meta dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 22px; }
+.detail-actions p { margin: 0; }
 .event-list { margin: 0; padding-left: 20px; }
 .event-list li { padding-block: 7px; border-top: 1px solid var(--line); }
 .event-list p { color: var(--muted); margin: 3px 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -151,6 +162,8 @@ pre { overflow: auto; padding: 10px; background: var(--background); border-radiu
 @media (max-width: 560px) {
   .frame { width: calc(100% - 28px); }
   .header-inner { gap: 17px; min-height: 56px; }
+  .header-inner:has(#lock-console:not([hidden])) { flex-wrap: wrap; gap: 4px 12px; padding-top: 8px; }
+  .header-inner:has(#lock-console:not([hidden])) nav { order: 1; flex-basis: 100%; }
   .brand { font-size: 17px; gap: 6px; }
   .brand-mark { width: 23px; height: 23px; padding-bottom: 4px; }
   nav { gap: 12px; }

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tenants } from './scenario.js';
 
 const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
+const operations = readFileSync(new URL('./migrations/002-operations.sqlite.sql', import.meta.url), 'utf8');
 
 export class SQLite {
   constructor(filename, clock) {
@@ -12,16 +13,26 @@ export class SQLite {
     this.tenantOrder = 'rowid';
     this.pending = Promise.resolve();
     try {
+      // The jobs table is rebuilt in v2 while job_events keeps its existing foreign key.
+      this.db.exec('PRAGMA foreign_keys = OFF');
       this.db.exec('BEGIN IMMEDIATE');
+      const { user_version: version } = this.one('PRAGMA user_version');
+      if (version > 2) throw new Error('The FairSlot database was migrated by a newer coordinator.');
       this.db.exec(schema);
       if (!this.all('PRAGMA table_info(workers)').some(({ name }) => name === 'slots')) {
         this.db.exec('ALTER TABLE workers ADD COLUMN slots INTEGER CHECK (slots BETWEEN 1 AND 64)');
+      }
+      if (version < 2) {
+        this.db.exec(operations);
+        this.db.exec(schema);
+        if (this.one('PRAGMA foreign_key_check')) throw new Error('The SQLite migration found broken references.');
       }
       for (const { id, name, weight, max_running } of tenants) {
         this.run('INSERT OR IGNORE INTO tenants (id, name, weight, max_running) VALUES (?, ?, ?, ?)',
           id, name, weight, max_running);
       }
       this.db.exec('COMMIT');
+      this.db.exec('PRAGMA foreign_keys = ON');
     } catch (error) {
       this.db.close();
       throw error;

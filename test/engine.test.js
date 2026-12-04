@@ -115,6 +115,108 @@ function contract(name, open) {
       assert.equal((await store.getJob(job.id)).status, 'dead_letter');
     });
 
+    test('worker slots cap simultaneous claims and reject an unsafe capacity reduction', async (t) => {
+      const { store, submit } = await engine(t, open);
+      for (let index = 0; index < 4; index++) await submit();
+      const claim = () => store.claim('worker', { requireRegistration: true });
+      await assert.rejects(claim(), { status: 409 });
+      await store.registerWorker('worker', 2);
+      const busy = (await Promise.all(Array.from({ length: 6 }, claim))).filter(Boolean);
+      assert.equal(busy.length, 2);
+      assert.equal(new Set(busy.map(({ id }) => id)).size, 2);
+      const decisions = await Promise.all(busy.map(async ({ id }) => (await store.getJob(id)).events.at(-1).details));
+      assert.deepEqual(decisions.map(({ worker_running }) => worker_running).sort(), [1, 2]);
+      assert.ok(decisions.every(({ worker_slots }) => worker_slots === 2));
+      await assert.rejects(store.registerWorker('worker', 1), { status: 409 });
+      await assert.rejects(store.finish(busy[0].id, busy[0].lease_token, { ok: true }, 'intruder'), { status: 409 });
+      await store.finish(busy[0].id, busy[0].lease_token, { ok: true }, 'worker');
+      assert.equal(await store.claim('worker', { maxSlots: 1 }), null);
+      await store.registerWorker('worker', 1);
+      assert.equal(await claim(), null);
+      await store.finish(busy[1].id, busy[1].lease_token, { ok: true }, 'worker');
+      assert.equal((await claim()).worker_id, 'worker');
+    });
+
+    test('admission preserves queue space for retries and shares a durable tenant rate limit', async (t) => {
+      const { store, submit, advance } = await engine(t, open);
+      await store.updateQuotas('northstar', { max_queued_jobs: 1, max_backlog: 2, max_payload_bytes: 16, requests_per_minute: 2 });
+      await assert.rejects(submit({ payload: { text: 'éééé' } }), { status: 413 });
+      const first = await submit({ idempotency_key: 'keep' });
+      const lease = await store.claim('worker');
+      assert.equal(lease.id, first.id);
+      await assert.rejects(submit(), { status: 429, message: 'Tenant queue limit reached.' });
+      assert.equal((await submit({ idempotency_key: 'keep' })).id, first.id);
+      await store.finish(first.id, lease.lease_token, { ok: false, retryable: true, error: 'Retry' });
+      assert.equal((await store.dashboard()).counts.queued, 1);
+      await store.cancel(first.id, 'operator');
+      const second = await submit({ max_attempts: 1 });
+      await store.claim('worker');
+      await submit();
+      await assert.rejects(submit(), { status: 429, message: 'Tenant backlog limit reached.' });
+      await assert.rejects(store.updateQuotas('northstar', { max_backlog: 1 }), { status: 409 });
+      assert.equal((await store.getJob(second.id)).status, 'running');
+      assert.equal((await submit({ tenant_id: 'lumen' })).status, 'queued');
+      const rates = await Promise.allSettled(Array.from({ length: 5 }, () => store.consumeTenantRequest('northstar')));
+      assert.equal(rates.filter(({ status }) => status === 'fulfilled').length, 2);
+      assert.ok(rates.filter(({ status }) => status === 'rejected')
+        .every(({ reason }) => reason.status === 429 && reason.retryAfter === 50));
+      await store.consumeTenantRequest('lumen');
+      advance(50_000);
+      await store.consumeTenantRequest('northstar');
+    });
+
+    test('cancellation holds an active lease until acknowledgment or expiry and prevents further dispatch', async (t) => {
+      const { store, submit, advance } = await engine(t, open);
+      await store.registerWorker('worker', 1);
+      const queued = await submit();
+      const active = await submit();
+      const next = await submit();
+      assert.equal((await store.cancel(queued.id, 'operator')).status, 'cancelled');
+      await store.cancel(queued.id, 'operator');
+      assert.equal((await store.getJob(queued.id)).events.length, 2);
+      const lease = await store.claim('worker');
+      assert.equal(lease.id, active.id);
+      assert.equal((await store.cancel(active.id, 'operator')).status, 'running');
+      assert.equal(await store.claim('worker'), null);
+      assert.deepEqual(await store.heartbeat(active.id, lease.lease_token, 'worker'), {
+        lease_until: lease.lease_until, cancel_requested: true,
+      });
+      const completed = await store.finish(active.id, lease.lease_token, { ok: true, result: 'discarded' }, 'worker');
+      assert.equal(completed.status, 'cancelled');
+      assert.equal(completed.result, null);
+      await assert.rejects(store.finish(active.id, lease.lease_token, { ok: true }, 'worker'), { status: 409 });
+      const abandoned = await store.claim('worker');
+      assert.equal(abandoned.id, next.id);
+      await store.cancel(next.id, 'operator');
+      advance(1_000);
+      await store.sweep();
+      const expired = await store.getJob(next.id);
+      assert.equal(expired.status, 'cancelled');
+      assert.equal(expired.events.at(-1).details.reason, 'lease_expired');
+      assert.equal(await store.claim('worker'), null);
+      assert.equal((await store.dashboard()).counts.cancelled, 3);
+    });
+
+    test('concurrent dead-letter replays create one linked job and preserve the source failure', async (t) => {
+      const { store, submit } = await engine(t, open);
+      const source = await submit({ payload: { order: 42 } });
+      await assert.rejects(store.replay(source.id, 'operator'), { status: 409 });
+      const claim = await store.claim('worker');
+      await store.finish(source.id, claim.lease_token, { ok: false, retryable: false, error: 'Source failure' });
+      const replays = await Promise.all(Array.from({ length: 5 }, () => store.replay(source.id, 'operator')));
+      assert.equal(replays.filter(({ created }) => created).length, 1);
+      assert.equal(new Set(replays.map(({ job }) => job.id)).size, 1);
+      const { job } = replays[0];
+      assert.equal(job.replay_of, source.id);
+      assert.equal(job.attempts, 0);
+      assert.deepEqual(job.payload, source.payload);
+      const details = await store.getJob(source.id);
+      assert.equal(details.error, 'Source failure');
+      assert.deepEqual(details.events.at(-1).details, { actor: 'operator', replay_job_id: job.id });
+      assert.equal((await store.getJob(job.id)).events[0].details.replay_of, source.id);
+      assert.equal((await store.claim('worker')).attempts, 1);
+    });
+
     test('a restart preserves job state, dispatch history, and tenant-scoped idempotency', async (t) => {
       const database = await open(t, true);
       const original = await database();

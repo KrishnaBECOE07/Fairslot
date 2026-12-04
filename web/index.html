@@ -18,10 +18,23 @@
         <a href="#lab" id="nav-lab">Fairness Lab</a>
       </nav>
       <span class="connection" id="connection" data-state="pending"><i></i><span>Connecting</span></span>
+      <button class="button secondary" id="lock-console" type="button" hidden>Lock console</button>
     </div>
   </header>
 
-  <main class="frame">
+  <section class="frame" id="console-access" aria-labelledby="access-heading" hidden>
+    <form class="panel access-panel" id="access-form">
+      <h1 id="access-heading">Unlock the console</h1>
+      <label for="operator-key">Operator API key</label>
+      <div class="access-controls">
+        <input id="operator-key" type="password" autocomplete="off" spellcheck="false" required>
+        <button class="button primary" type="submit">Unlock</button>
+      </div>
+      <p class="inline-status" id="access-status" role="status"></p>
+    </form>
+  </section>
+
+  <main class="frame" id="console">
     <section id="overview" aria-labelledby="overview-heading">
       <div class="page-head">
         <div>
@@ -36,6 +49,7 @@
         <article class="stat"><div class="stat-label"><i class="mark running"></i> Running</div><strong id="count-running">—</strong><p>Jobs with active leases</p></article>
         <article class="stat"><div class="stat-label"><i class="mark succeeded"></i> Succeeded</div><strong id="count-succeeded">—</strong><p>Completed jobs</p></article>
         <article class="stat"><div class="stat-label"><i class="mark dead"></i> Dead letter</div><strong id="count-dead_letter">—</strong><p>Jobs that need review</p></article>
+        <article class="stat"><div class="stat-label"><i class="mark cancelled"></i> Cancelled</div><strong id="count-cancelled">—</strong><p>Jobs stopped by an operator</p></article>
       </div>
 
       <div class="overview-grid">
@@ -59,7 +73,7 @@
       <section class="panel recent">
         <div class="panel-head">
           <div><h2>Recent jobs</h2><p>Open a job to see its dispatch decision and attempt history.</p></div>
-          <label class="filter"><span class="sr-only">Filter by status</span><select id="job-filter"><option value="">All statuses</option><option value="queued">Queued</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="dead_letter">Dead letter</option></select></label>
+          <label class="filter"><span class="sr-only">Filter by status</span><select id="job-filter"><option value="">All statuses</option><option value="queued">Queued</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="dead_letter">Dead letter</option><option value="cancelled">Cancelled</option></select></label>
         </div>
         <div class="table-wrap">
           <table>
@@ -110,7 +124,7 @@
 
   <dialog id="job-detail" aria-labelledby="detail-heading">
     <div class="dialog-head">
-      <div><p class="eyebrow">Job inspection</p><h2 id="detail-heading">Job details</h2></div>
+      <div><p class="eyebrow">Job inspection</p><h2 id="detail-heading" tabindex="-1">Job details</h2></div>
       <form method="dialog"><button class="button secondary" type="submit" aria-label="Close job details">Close</button></form>
     </div>
     <div id="detail-content" class="detail-content"></div>

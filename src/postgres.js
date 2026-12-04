@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { tenants } from './scenario.js';
 import { Ledger } from './store.js';
 
-const migrations = [new URL('./migrations/001-initial.sql', import.meta.url)];
+const migrations = ['001-initial.sql', '002-operations.sql'].map((file) => new URL(`./migrations/${file}`, import.meta.url));
 
 class PostgresSession {
   tenantOrder = 'seq';

@@ -1,7 +1,10 @@
 const byId = (id) => document.getElementById(id);
 const numbers = new Intl.NumberFormat();
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const labels = { queued: 'Queued', running: 'Running', succeeded: 'Succeeded', dead_letter: 'Dead letter' };
+const labels = {
+  queued: 'Queued', running: 'Running', succeeded: 'Succeeded', dead_letter: 'Dead letter',
+  cancelled: 'Cancelled', cancelling: 'Cancelling',
+};
 const priorities = ['Low', 'Normal', 'High'];
 const tenantNames = new Map();
 let dashboardRequest = 0;
@@ -9,6 +12,7 @@ let toastTimer;
 let previousJobs = '';
 let labLoaded = false;
 let detailRequest = 0;
+let operatorKey = '';
 
 function element(tag, content = '', className = '') {
   const node = document.createElement(tag);
@@ -28,10 +32,30 @@ function duration(ms) {
 }
 
 async function request(path, options) {
-  const response = await fetch(path, { ...options, signal: AbortSignal.timeout(5_000) });
+  const headers = new Headers(options?.headers);
+  if (operatorKey) headers.set('Authorization', `Bearer ${operatorKey}`);
+  const response = await fetch(path, { ...options, headers, signal: AbortSignal.timeout(5_000) });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'Request failed.');
+  if (!response.ok) throw Object.assign(new Error(data.error ?? 'Request failed.'), { status: response.status });
   return data;
+}
+
+function lockConsole(message = '') {
+  operatorKey = '';
+  ++dashboardRequest;
+  ++detailRequest;
+  byId('console').hidden = true;
+  byId('job-detail').close();
+  byId('detail-content').replaceChildren();
+  for (const id of ['job-rows', 'tenant-rows', 'workers']) byId(id).replaceChildren();
+  tenantNames.clear();
+  previousJobs = '';
+  for (const total of document.querySelectorAll('.stat strong')) total.textContent = '—';
+  byId('lock-console').hidden = true;
+  byId('console-access').hidden = false;
+  byId('access-status').textContent = message;
+  byId('operator-key').focus();
+  connection('pending', 'Operator key required');
 }
 
 function connection(state, message) {
@@ -51,6 +75,10 @@ function badge(status) {
   const label = element('span', labels[status], 'status');
   label.dataset.status = status;
   return label;
+}
+
+function jobStatus(job) {
+  return job.status === 'running' && job.cancel_requested_at != null ? 'cancelling' : job.status;
 }
 
 function row(...values) {
@@ -94,8 +122,8 @@ function renderWorkers(workers, leaseMs) {
     const li = element('li');
     const icon = element('span', '›_', 'worker-icon');
     icon.setAttribute('aria-hidden', 'true');
-    li.append(icon, element('span', worker.id, 'worker-id'),
-      element('span', worker.running ? `${worker.running} running` : 'Idle', 'worker-state'));
+    const state = worker.slots == null ? `${worker.running} running` : `${worker.running} / ${worker.slots} slots`;
+    li.append(icon, element('span', worker.id, 'worker-id'), element('span', state, 'worker-state'));
     return li;
   }) : [element('li', 'No workers checked in recently.', 'empty')]));
 }
@@ -112,7 +140,7 @@ function renderJobs(jobs, filter) {
     link.dataset.jobId = job.id;
     link.setAttribute('aria-label', `Inspect job ${job.id}`);
     if (focused === job.id) matchingButton = link;
-    return row(link, tenantLabel(job.tenant_id), job.kind, badge(job.status), priorities[job.priority],
+    return row(link, tenantLabel(job.tenant_id), job.kind, badge(jobStatus(job)), priorities[job.priority],
       `${job.attempts} / ${job.max_attempts}`, time.format(job.updated_at));
   });
   if (!rows.length) rows.push(emptyRow(filter ? 'No jobs in this status.' : 'Run a live workload to see jobs here.', 7));
@@ -121,6 +149,7 @@ function renderJobs(jobs, filter) {
 }
 
 async function refreshDashboard() {
+  if (byId('console').hidden) return;
   const version = ++dashboardRequest;
   const filter = byId('job-filter').value;
   try {
@@ -136,6 +165,7 @@ async function refreshDashboard() {
     byId('last-updated').textContent = `Updated ${time.format(data.at)}`;
   } catch (error) {
     if (version !== dashboardRequest) return;
+    if (error.status === 401 || error.status === 403) return lockConsole();
     connection('offline', 'Coordinator unavailable');
     byId('last-updated').textContent = error.message;
   }
@@ -154,27 +184,79 @@ function describeEvent({ event, details }) {
     const rule = details.rule === 'aging' ? 'Aging selected the oldest eligible job.' :
       `${priorities[details.priority]} priority within the tenant.`;
     const display = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-    return `${details.worker_id} claimed attempt ${details.attempt}. Lowest virtual service among ${details.eligible_tenants} eligible tenants. Estimated cost ${details.cost} ÷ weight ${details.weight} moved service from ${display.format(details.service_before)} to ${display.format(details.service_after)}. Tenant leases ${details.running}/${details.max_running}. ${rule}`;
+    const workerSlots = details.worker_slots === undefined ? '' : ` Worker leases ${details.worker_running}/${details.worker_slots}.`;
+    return `${details.worker_id} claimed attempt ${details.attempt}. Lowest virtual service among ${details.eligible_tenants} eligible tenants. Estimated cost ${details.cost} ÷ weight ${details.weight} moved service from ${display.format(details.service_before)} to ${display.format(details.service_after)}. Tenant leases ${details.running}/${details.max_running}.${workerSlots} ${rule}`;
   }
-  if (event === 'submitted') return `Eligible at ${time.format(details.available_at)}.`;
+  if (event === 'submitted') return details.replay_of
+    ? `${details.actor} replayed job ${details.replay_of.slice(0, 8)}. Eligible at ${time.format(details.available_at)}.`
+    : `Eligible at ${time.format(details.available_at)}.`;
   if (event === 'succeeded') return `Attempt ${details.attempt} completed on ${details.worker_id}.`;
   if (event === 'retry_scheduled') return `${details.error}. Available again at ${time.format(details.available_at)}.`;
+  if (event === 'cancellation_requested') return `${details.actor} requested cancellation of attempt ${details.attempt}.`;
+  if (event === 'cancelled') {
+    if (details.actor) return `${details.actor} cancelled the queued job.`;
+    if (details.reason === 'lease_expired') return `The lease on ${details.worker_id} expired after cancellation was requested.`;
+    return `Attempt ${details.attempt} stopped on ${details.worker_id}.`;
+  }
+  if (event === 'replayed') return `${details.actor} created replay ${details.replay_job_id.slice(0, 8)}.`;
   return `${details.error}. Attempt ${details.attempt} ended on ${details.worker_id}.`;
+}
+
+function detailsControls(job) {
+  const actions = element('div', '', 'detail-actions');
+  const add = (label, onClick) => {
+    const button = element('button', label, 'button secondary');
+    button.type = 'button';
+    button.addEventListener('click', onClick);
+    actions.append(button);
+  };
+  const follow = (label, id) => add(`${label} ${id.slice(0, 8)}`, () => void inspectJob(id));
+  if (job.replay_of) follow('Original job', job.replay_of);
+  const replay = job.events.find(({ event }) => event === 'replayed');
+  if (replay) follow('Replay job', replay.details.replay_job_id);
+  if (job.status === 'dead_letter' && !replay) add('Replay job', (event) => void mutateJob(event, job, 'replay'));
+  if (jobStatus(job) === 'cancelling') {
+    actions.append(element('p', 'Waiting for the worker or lease expiry.', 'tone-muted'));
+    add('Refresh details', () => void inspectJob(job.id));
+  } else if (job.status === 'queued' || job.status === 'running') {
+    add('Cancel job', (event) => void mutateJob(event, job, 'cancel'));
+  }
+  return actions;
+}
+
+async function mutateJob(event, job, operation) {
+  if (operation === 'cancel' && !window.confirm(`Cancel job ${job.id.slice(0, 8)}?`)) return;
+  const button = event.currentTarget;
+  const version = detailRequest;
+  button.disabled = true;
+  try {
+    const result = await request(`/api/jobs/${job.id}/${operation}`, { method: 'POST' });
+    announce(operation === 'replay' ? 'Replay job opened.' :
+      result.status === 'running' ? 'Cancellation requested.' : 'Job cancelled.');
+    if (version === detailRequest && byId('job-detail').open) void inspectJob(result.id);
+    void refreshDashboard();
+  } catch (error) {
+    announce(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function inspectJob(id) {
   const version = ++detailRequest;
   const modal = byId('job-detail');
   const content = byId('detail-content');
-  byId('detail-heading').textContent = `Job ${id.slice(0, 8)}`;
+  const heading = byId('detail-heading');
+  heading.textContent = `Job ${id.slice(0, 8)}`;
   content.replaceChildren(element('p', 'Loading job history…', 'tone-muted'));
   if (!modal.open) modal.showModal();
+  else heading.focus();
   try {
     const job = await request(`/api/jobs/${id}`);
     if (version !== detailRequest || !modal.open) return;
     const meta = element('dl', '', 'detail-meta');
     for (const [label, value] of [['Tenant', tenantLabel(job.tenant_id)], ['Handler', job.kind],
-      ['Status', badge(job.status)], ['Attempts', `${job.attempts} / ${job.max_attempts}`]]) {
+      ['Status', badge(jobStatus(job))], ['Attempts', `${job.attempts} / ${job.max_attempts}`]]) {
       const dd = element('dd');
       dd.append(value);
       const group = element('div');
@@ -185,6 +267,7 @@ async function inspectJob(id) {
     const names = {
       submitted: 'Submitted', claimed: 'Dispatch decision', succeeded: 'Succeeded',
       retry_scheduled: 'Retry scheduled', dead_lettered: 'Moved to dead letter',
+      cancellation_requested: 'Cancellation requested', cancelled: 'Cancelled', replayed: 'Replay created',
     };
     for (const entry of job.events) {
       const event = element('li');
@@ -192,7 +275,8 @@ async function inspectJob(id) {
         element('span', time.format(entry.at), 'event-time'));
       events.append(event);
     }
-    content.replaceChildren(meta, element('h3', 'Attempt history'), events);
+    const actions = detailsControls(job);
+    content.replaceChildren(meta, ...(actions.childElementCount ? [actions] : []), element('h3', 'Job history'), events);
     if (job.result !== null) {
       const result = element('details');
       result.append(element('summary', 'Result'), element('pre', JSON.stringify(job.result, null, 2)));
@@ -251,6 +335,7 @@ async function runLab() {
 }
 
 function navigate() {
+  if (byId('console').hidden) return;
   const lab = location.hash === '#lab';
   byId('overview').hidden = lab;
   byId('lab').hidden = !lab;
@@ -259,6 +344,30 @@ function navigate() {
   if (lab && !labLoaded) void runLab();
   if (!lab) void refreshDashboard();
 }
+
+byId('access-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button.disabled) return;
+  button.disabled = true;
+  const input = byId('operator-key');
+  operatorKey = input.value.trim();
+  input.value = '';
+  try {
+    await request('/api/dashboard');
+    byId('console-access').hidden = true;
+    byId('console').hidden = false;
+    byId('lock-console').hidden = false;
+    connection('online', 'Coordinator online');
+    navigate();
+    byId('lock-console').focus();
+  } catch (error) {
+    lockConsole(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+byId('lock-console').addEventListener('click', () => lockConsole());
 
 byId('job-filter').addEventListener('change', refreshDashboard);
 byId('job-rows').addEventListener('click', (event) => {

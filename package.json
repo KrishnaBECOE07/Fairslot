@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "worker": "node src/worker.js",
+    "key:generate": "node scripts/generate-key.js",
     "demo": "node scripts/demo.js",
     "benchmark": "node scripts/benchmark.js",
     "benchmark:postgres": "node scripts/postgres-benchmark.js",

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { chargeService, selectTenant } from './policy.js';
 import { SQLite } from './sqlite.js';
-import { ApiError } from './validation.js';
+import { ApiError, quotaDefaults } from './validation.js';
+
+const quotaColumns = Object.keys(quotaDefaults).join(', ');
+export const jobStatuses = ['queued', 'running', 'succeeded', 'dead_letter', 'cancelled'];
 
 function publicJob(row) {
   if (!row) return null;
@@ -23,13 +26,56 @@ export class Ledger {
 
   addTenant(tenant) {
     return this.database.transaction(async (db) => {
-      const { id, name, weight, max_running } = tenant;
+      const { id, name, weight, max_running, quotas = quotaDefaults } = tenant;
       const changes = await db.run(`
-        INSERT INTO tenants (id, name, weight, max_running) VALUES (?, ?, ?, ?)
+        INSERT INTO tenants (id, name, weight, max_running, ${quotaColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO NOTHING
-      `, id, name, weight, max_running);
+      `, id, name, weight, max_running, ...Object.keys(quotaDefaults).map((field) => quotas[field] ?? quotaDefaults[field]));
       if (!changes) throw new ApiError(409, 'Tenant already exists.');
       return tenant;
+    });
+  }
+
+  async tenantQuotas(db, id) {
+    const quotas = await db.one(`SELECT ${quotaColumns} FROM tenants WHERE id = ?`, id);
+    if (!quotas) throw new ApiError(404, 'Tenant not found.');
+    return quotas;
+  }
+
+  outstanding(db, id) {
+    // Reserve a queue slot for every active attempt that could go back to the queue.
+    return db.one(`
+      SELECT count(*) AS backlog, count(CASE WHEN status = 'queued' OR
+        (attempts < max_attempts AND cancel_requested_at IS NULL) THEN 1 END) AS reserved
+      FROM jobs WHERE tenant_id = ? AND status IN ('queued', 'running')
+    `, id);
+  }
+
+  updateQuotas(id, changes) {
+    return this.database.transaction(async (db) => {
+      const quotas = { ...await this.tenantQuotas(db, id), ...changes };
+      const { backlog, reserved } = await this.outstanding(db, id);
+      const { max_queued_jobs, max_backlog, max_payload_bytes, requests_per_minute } = quotas;
+      if (reserved > max_queued_jobs || backlog > max_backlog) {
+        throw new ApiError(409, 'The backlog must drain before lowering quotas below current usage.');
+      }
+      await db.run(`UPDATE tenants SET max_queued_jobs = ?, max_backlog = ?, max_payload_bytes = ?,
+        requests_per_minute = ? WHERE id = ?`, max_queued_jobs, max_backlog, max_payload_bytes, requests_per_minute, id);
+      return quotas;
+    });
+  }
+
+  consumeTenantRequest(id) {
+    return this.database.transaction(async (db) => {
+      const now = await db.now();
+      const tenant = await db.one(`SELECT request_window, request_count, requests_per_minute FROM tenants WHERE id = ?`, id);
+      if (!tenant) throw new ApiError(403, 'This credential has no active tenant.');
+      const window = Math.max(tenant.request_window, Math.floor(now / 60_000) * 60_000);
+      const used = window === tenant.request_window ? tenant.request_count : 0;
+      if (used >= tenant.requests_per_minute) {
+        throw new ApiError(429, 'Tenant request rate exceeded.', { retryAfter: Math.ceil((window + 60_000 - now) / 1000) });
+      }
+      await db.run('UPDATE tenants SET request_window = ?, request_count = ? WHERE id = ?', window, used + 1, id);
     });
   }
 
@@ -42,16 +88,18 @@ export class Ledger {
     return db.one('SELECT * FROM jobs WHERE id = ?', id);
   }
 
-  getJob(id) {
+  getJob(id, tenantId) {
     return this.database.transaction(async (db) => {
-      const job = publicJob(await this.jobRow(db, id));
-      if (!job) throw new ApiError(404, 'Job not found.');
+      const row = tenantId === undefined ? await this.jobRow(db, id) :
+        await db.one('SELECT * FROM jobs WHERE id = ? AND tenant_id = ?', id, tenantId);
+      if (!row) throw new ApiError(404, 'Job not found.');
+      const job = publicJob(row);
       const events = await db.all('SELECT at, event, details FROM job_events WHERE job_id = ? ORDER BY seq', id);
       return { ...job, events: events.map((row) => ({ ...row, details: JSON.parse(row.details) })) };
     }, { readOnly: true });
   }
 
-  async insert(db, input, now) {
+  async insert(db, input, now, { replayOf = null, actor } = {}) {
     const { tenant_id, kind, payload, priority, cost, max_attempts, delay_ms, idempotency_key, request_hash } = input;
     if (idempotency_key !== null) {
       const existing = await db.one('SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ?',
@@ -62,18 +110,20 @@ export class Ledger {
       }
     }
 
-    if (!await db.one('SELECT 1 FROM tenants WHERE id = ?', tenant_id)) {
-      throw new ApiError(404, 'Tenant not found.');
-    }
+    const quotas = await this.tenantQuotas(db, tenant_id);
+    if (Buffer.byteLength(payload) > quotas.max_payload_bytes) throw new ApiError(413, 'Tenant payload limit exceeded.');
+    const { backlog, reserved } = await this.outstanding(db, tenant_id);
+    if (backlog >= quotas.max_backlog) throw new ApiError(429, 'Tenant backlog limit reached.');
+    if (reserved >= quotas.max_queued_jobs) throw new ApiError(429, 'Tenant queue limit reached.');
     const id = randomUUID();
     const available = now + delay_ms;
     const job = await db.one(`
       INSERT INTO jobs (id, tenant_id, kind, payload, status, priority, cost, max_attempts,
-        created_at, available_at, updated_at, idempotency_key, request_hash)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, available_at, updated_at, idempotency_key, request_hash, replay_of)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING *
-    `, id, tenant_id, kind, payload, priority, cost, max_attempts, now, available, now, idempotency_key, request_hash);
-    await this.event(db, id, now, 'submitted', { available_at: available });
+    `, id, tenant_id, kind, payload, priority, cost, max_attempts, now, available, now, idempotency_key, request_hash, replayOf);
+    await this.event(db, id, now, 'submitted', { available_at: available, ...(replayOf && { replay_of: replayOf, actor }) });
     return { created: true, job: publicJob(job) };
   }
 
@@ -93,12 +143,21 @@ export class Ledger {
   registerWorker(worker, slots) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
+      await this.recover(db, now);
+      const running = await this.runningForWorker(db, worker);
+      if (running > slots) throw new ApiError(409, 'Worker has more active leases than the requested slot capacity.');
       await db.run(`
         INSERT INTO workers (id, last_seen, slots) VALUES (?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, slots = excluded.slots
       `, worker, now, slots);
       return { worker_id: worker, slots, protocol_version: 1 };
     });
+  }
+
+  async runningForWorker(db, worker) {
+    const { count } = await db.one(`SELECT count(*) AS count FROM jobs
+      WHERE worker_id = ? AND status = 'running'`, worker);
+    return count;
   }
 
   seen(db, worker, now) {
@@ -109,11 +168,16 @@ export class Ledger {
     `, worker, now);
   }
 
-  claim(worker) {
+  claim(worker, { requireRegistration = false, maxSlots = 64 } = {}) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
-      await this.seen(db, worker, now);
       await this.recover(db, now);
+      const registration = await db.one('SELECT slots FROM workers WHERE id = ?', worker);
+      if (requireRegistration && registration?.slots == null) throw new ApiError(409, 'Register worker slots before claiming jobs.');
+      await this.seen(db, worker, now);
+      const workerSlots = registration?.slots == null ? null : Math.min(registration.slots, maxSlots);
+      const workerRunning = workerSlots === null ? null : await this.runningForWorker(db, worker);
+      if (workerSlots !== null && workerRunning >= workerSlots) return null;
       const state = await db.one('SELECT floor, dispatches FROM scheduler_state WHERE id = 1');
       const candidates = (await db.all(`
         SELECT t.*, (SELECT count(*) FROM jobs r WHERE r.tenant_id = t.id AND r.status = 'running') AS running
@@ -152,36 +216,41 @@ export class Ledger {
         eligible_tenants: candidates.length, service_before: service, service_after: charged,
         weight: tenant.weight, cost: job.cost, priority: job.priority,
         running: tenant.running + 1, max_running: tenant.max_running,
+        ...(workerSlots !== null && { worker_running: workerRunning + 1, worker_slots: workerSlots }),
         rule: aged ? 'aging' : 'priority',
       });
       return { ...publicJob(claimed), lease_token: token, lease_ms: this.leaseMs };
     });
   }
 
-  async currentLease(db, id, token, now) {
+  async currentLease(db, id, token, now, worker) {
     const job = await this.jobRow(db, id);
-    if (!job || job.status !== 'running' || job.lease_token !== token || job.lease_until <= now) {
+    if (!job || job.status !== 'running' || job.lease_token !== token || job.lease_until <= now ||
+        (worker !== undefined && job.worker_id !== worker)) {
       throw new ApiError(409, 'Lease is expired or no longer current.');
     }
     return job;
   }
 
-  heartbeat(id, token) {
+  heartbeat(id, token, worker) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
-      const job = await this.currentLease(db, id, token, now);
+      const job = await this.currentLease(db, id, token, now, worker);
       await this.seen(db, job.worker_id, now);
+      if (job.cancel_requested_at !== null) return { lease_until: job.lease_until, cancel_requested: true };
       await db.run('UPDATE jobs SET lease_until = ? WHERE id = ?', now + this.leaseMs, id);
       return { lease_until: now + this.leaseMs };
     });
   }
 
-  finish(id, token, outcome) {
+  finish(id, token, outcome, worker) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
-      const job = await this.currentLease(db, id, token, now);
+      const job = await this.currentLease(db, id, token, now, worker);
       await this.seen(db, job.worker_id, now);
-      if (outcome.ok) {
+      if (job.cancel_requested_at !== null) {
+        await this.markCancelled(db, job, now, { reason: 'worker_finished', worker_id: job.worker_id });
+      } else if (outcome.ok) {
         await db.run(`
           UPDATE jobs SET status = 'succeeded', updated_at = ?, result = ?,
             lease_token = NULL, lease_until = NULL, worker_id = NULL WHERE id = ?
@@ -191,6 +260,45 @@ export class Ledger {
         await this.fail(db, job, now, outcome.error, outcome.retryable, 'handler_failed');
       }
       return publicJob(await this.jobRow(db, id));
+    });
+  }
+
+  async markCancelled(db, job, now, details) {
+    await db.run(`UPDATE jobs SET status = 'cancelled', updated_at = ?, worker_id = NULL,
+      lease_token = NULL, lease_until = NULL WHERE id = ?`, now, job.id);
+    await this.event(db, job.id, now, 'cancelled', { attempt: job.attempts, ...details });
+  }
+
+  cancel(id, actor) {
+    return this.database.transaction(async (db) => {
+      const job = await this.jobRow(db, id);
+      if (!job) throw new ApiError(404, 'Job not found.');
+      if (job.status === 'cancelled' || job.cancel_requested_at !== null) return publicJob(job);
+      const now = await db.now();
+      if (job.status === 'queued') {
+        await this.markCancelled(db, job, now, { reason: 'queued', actor });
+      } else if (job.status === 'running') {
+        await db.run('UPDATE jobs SET cancel_requested_at = ?, updated_at = ? WHERE id = ?', now, now, id);
+        await this.event(db, id, now, 'cancellation_requested', { actor, attempt: job.attempts, worker_id: job.worker_id });
+      } else {
+        throw new ApiError(409, 'Only queued and running jobs can be cancelled.');
+      }
+      return publicJob(await this.jobRow(db, id));
+    });
+  }
+
+  replay(id, actor) {
+    return this.database.transaction(async (db) => {
+      const source = await this.jobRow(db, id);
+      if (!source) throw new ApiError(404, 'Job not found.');
+      if (source.status !== 'dead_letter') throw new ApiError(409, 'Only dead-lettered jobs can be replayed.');
+      const previous = await db.one('SELECT * FROM jobs WHERE replay_of = ?', id);
+      if (previous) return { created: false, job: publicJob(previous) };
+      const now = await db.now();
+      const result = await this.insert(db, { ...source, delay_ms: 0, idempotency_key: null, request_hash: null }, now,
+        { replayOf: id, actor });
+      await this.event(db, id, now, 'replayed', { actor, replay_job_id: result.job.id });
+      return result;
     });
   }
 
@@ -212,7 +320,13 @@ export class Ledger {
       SELECT * FROM jobs WHERE status = 'running' AND lease_until <= ?
       ORDER BY lease_until, seq LIMIT 100
     `, now);
-    for (const job of expired) await this.fail(db, job, now, 'Worker lease expired', true, 'lease_expired');
+    for (const job of expired) {
+      if (job.cancel_requested_at !== null) {
+        await this.markCancelled(db, job, now, { reason: 'lease_expired', worker_id: job.worker_id });
+      } else {
+        await this.fail(db, job, now, 'Worker lease expired', true, 'lease_expired');
+      }
+    }
   }
 
   async sweep() {
@@ -231,8 +345,8 @@ export class Ledger {
           min(CASE WHEN available_at <= ? THEN available_at END) AS earliest
         FROM jobs GROUP BY tenant_id, status
       `, now, now);
-      const counts = { queued: 0, running: 0, succeeded: 0, dead_letter: 0 };
-      const records = await db.all(`SELECT id, name, weight, max_running FROM tenants ORDER BY ${db.tenantOrder}`);
+      const counts = Object.fromEntries(jobStatuses.map((state) => [state, 0]));
+      const records = await db.all(`SELECT id, name, weight, max_running, ${quotaColumns} FROM tenants ORDER BY ${db.tenantOrder}`);
       const byId = new Map(records.map((tenant) => [tenant.id, Object.assign(tenant, {
         ...counts, ready: 0, oldest_ready_ms: null,
       })]));
@@ -245,7 +359,7 @@ export class Ledger {
           tenant.oldest_ready_ms = earliest === null ? null : now - earliest;
         }
       }
-      const columns = 'id, tenant_id, kind, status, priority, attempts, max_attempts, created_at, updated_at, worker_id';
+      const columns = 'id, tenant_id, kind, status, priority, attempts, max_attempts, created_at, updated_at, worker_id, cancel_requested_at';
       const jobs = status
         ? await db.all(`SELECT ${columns} FROM jobs WHERE status = ? ORDER BY seq DESC LIMIT 25`, status)
         : await db.all(`SELECT ${columns} FROM jobs ORDER BY seq DESC LIMIT 25`);

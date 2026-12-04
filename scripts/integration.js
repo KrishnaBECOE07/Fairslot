@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { issueCredential, parseCredentials } from '../src/auth.js';
+import { loadHandlers } from '../src/handlers.js';
 import { startCoordinator } from '../src/server.js';
+import { launchProcess } from './postgres-fixture.js';
 
 test('a replacement HTTP worker recovers a crashed attempt and its result survives restart', { timeout: 18_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'fairslot-http-'));
@@ -31,7 +34,8 @@ test('a replacement HTTP worker recovers a crashed attempt and its result surviv
 
   function worker(id) {
     const child = spawn(process.execPath, ['src/worker.js'], {
-      env: { ...process.env, FAIRSLOT_URLS: baseUrl, FAIRSLOT_WORKER_ID: id, FAIRSLOT_SLOTS: '1', FAIRSLOT_KEY: '' },
+      env: { ...process.env, FAIRSLOT_URLS: baseUrl, FAIRSLOT_WORKER_ID: id, FAIRSLOT_SLOTS: '1',
+        FAIRSLOT_KEY: '', FAIRSLOT_WORKER_KEY: '', FAIRSLOT_HANDLERS_MODULE: '' },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
     const exit = once(child, 'exit');
@@ -91,4 +95,53 @@ test('a replacement HTTP worker recovers a crashed attempt and its result surviv
   await listen();
   const restored = await http(`/api/jobs/${submitted.id}`);
   assert.deepEqual(restored, finished);
+});
+
+test('a scoped worker runs an extension and acknowledges cancellation of an active job', { timeout: 14_000 }, async (t) => {
+  const operator = issueCredential('operator', 'integration');
+  const worker = issueCredential('worker', 'scoped-worker', 1);
+  const credentials = parseCredentials([operator.credential, worker.credential]);
+  const modulePath = 'examples/report-handlers.js';
+  const handlers = await loadHandlers(modulePath);
+  const coordinator = startCoordinator({ port: 0, filename: ':memory:', leaseMs: 3_000, credentials, handlers });
+  const cleanups = [];
+  t.after(async () => {
+    await Promise.all(cleanups.map((cleanup) => cleanup()));
+    await new Promise((resolve) => coordinator.close(resolve));
+  });
+  await once(coordinator, 'listening');
+  const url = `http://127.0.0.1:${coordinator.address().port}`;
+  async function request(path, { method = 'GET', body, status = 200 } = {}) {
+    const response = await fetch(url + path, {
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(3_000),
+      headers: { Authorization: `Bearer ${operator.key}`, 'Content-Type': 'application/json' },
+    });
+    const data = await response.json();
+    assert.equal(response.status, status, JSON.stringify(data));
+    return data;
+  }
+  async function untilStatus(id, status) {
+    for (let poll = 0; poll < 90; poll++) {
+      const job = await request(`/api/jobs/${id}`);
+      if (job.status === status) return job;
+      await sleep(80);
+    }
+    assert.fail(`Job did not reach ${status}.`);
+  }
+  launchProcess('src/worker.js', {
+    FAIRSLOT_URLS: url, FAIRSLOT_WORKER_ID: 'scoped-worker', FAIRSLOT_SLOTS: '1', FAIRSLOT_KEY: '',
+    FAIRSLOT_WORKER_KEY: worker.key, FAIRSLOT_HANDLERS_MODULE: modulePath,
+  }, cleanups);
+  const report = await request('/api/jobs', { method: 'POST', status: 201, body: {
+    tenant_id: 'lumen', kind: 'sales-summary', payload: { orders: [{ region: 'East', amount_cents: 1250 }] },
+  } });
+  assert.deepEqual((await untilStatus(report.id, 'succeeded')).result, { orders: 1, totals_by_region_cents: { East: 1250 } });
+  const wait = await request('/api/jobs', { method: 'POST', status: 201, body: {
+    tenant_id: 'northstar', kind: 'wait', payload: { duration_ms: 20_000 },
+  } });
+  await untilStatus(wait.id, 'running');
+  await request(`/api/jobs/${wait.id}/cancel`, { method: 'POST', status: 202 });
+  const cancelled = await untilStatus(wait.id, 'cancelled');
+  assert.deepEqual(cancelled.events.map(({ event }) => event), ['submitted', 'claimed', 'cancellation_requested', 'cancelled']);
+  assert.equal(cancelled.events.at(-1).details.reason, 'worker_finished');
 });

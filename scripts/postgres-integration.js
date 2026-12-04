@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchProcess, postgresFixture, startPostgresCoordinator } from './postgres-fixture.js';
+import { openPostgresStore } from '../src/postgres.js';
 
 test('PostgreSQL coordinators share claims and a worker survives the loss of its coordinator', { timeout: 25_000 }, async (t) => {
   const { url, cleanups } = await postgresFixture(t);
@@ -62,9 +64,25 @@ test('PostgreSQL coordinators share claims and a worker survives the loss of its
     await expect(b, `/api/worker/v1/jobs/${job.id}/finish`, { ok: true, lease_token: job.lease_token });
   }
 
+  const worker_id = 'shared-slots';
+  await expect(a, '/api/worker/v1/register', { worker_id, slots: 2 });
+  for (let index = 0; index < 4; index++) {
+    await expect(a, '/api/jobs', { tenant_id: 'northstar', kind: 'echo' }, 201);
+  }
+  const simultaneous = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+    http(index % 2 ? a : b, '/api/worker/v1/claim', { worker_id })));
+  assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200, 200, 204, 204, 204, 204, 204, 204]);
+  await expect(b, '/api/worker/v1/register', { worker_id, slots: 1 }, 409);
+  for (const { data: job } of simultaneous.filter(({ status }) => status === 200)) {
+    await expect(b, `/api/worker/v1/jobs/${job.id}/finish`, { ok: true, lease_token: job.lease_token });
+    const next = await expect(a, '/api/worker/v1/claim', { worker_id });
+    await expect(b, `/api/worker/v1/jobs/${next.id}/finish`, { ok: true, lease_token: next.lease_token });
+  }
+
   const work = await expect(a, '/api/jobs', { tenant_id: 'orbit', kind: 'wait', payload: { duration_ms: 4_200 } }, 201);
   launchProcess('src/worker.js', {
-    FAIRSLOT_URLS: `${a},${b}`, FAIRSLOT_WORKER_ID: 'failover-worker', FAIRSLOT_SLOTS: '1', FAIRSLOT_KEY: '',
+    FAIRSLOT_URLS: `${a},${b}`, FAIRSLOT_WORKER_ID: 'failover-worker', FAIRSLOT_SLOTS: '1',
+    FAIRSLOT_KEY: '', FAIRSLOT_WORKER_KEY: '', FAIRSLOT_HANDLERS_MODULE: '',
   }, cleanups);
   const running = await waitForJob(b, work.id, 'running');
   assert.equal(running.worker_id, 'failover-worker');
@@ -81,10 +99,34 @@ test('PostgreSQL coordinators share claims and a worker survives the loss of its
   const restarted = await coordinator();
   assert.deepEqual(await expect(restarted.base, `/api/jobs/${work.id}`), finished);
   const final = await expect(restarted.base, '/api/dashboard');
-  assert.deepEqual(final.counts, { queued: 0, running: 0, succeeded: 7, dead_letter: 0 });
-  assert.equal(final.dispatches, 7);
+  assert.deepEqual(final.counts, { queued: 0, running: 0, succeeded: 11, dead_letter: 0, cancelled: 0 });
+  assert.equal(final.dispatches, 11);
   const jobs = await Promise.all(final.jobs.map(({ id }) => expect(restarted.base, `/api/jobs/${id}`)));
   const dispatches = jobs.flatMap(({ events }) => events.filter(({ event }) => event === 'claimed')
     .map(({ details }) => details.dispatch)).sort((left, right) => left - right);
-  assert.deepEqual(dispatches, [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(dispatches, Array.from({ length: 11 }, (_, index) => index + 1));
+});
+
+test('PostgreSQL migrates an existing v1 ledger and keeps its job audit history', { timeout: 15_000 }, async (t) => {
+  const { url, cleanups } = await postgresFixture(t);
+  const { default: { Pool } } = await import('pg');
+  const pool = new Pool({ connectionString: url });
+  try {
+    await pool.query(await readFile(new URL('../src/migrations/001-initial.sql', import.meta.url), 'utf8'));
+    await pool.query(`CREATE TABLE fairslot_migrations (version INTEGER PRIMARY KEY);
+      INSERT INTO fairslot_migrations VALUES (1);
+      INSERT INTO tenants (id, name, weight, max_running) VALUES ('legacy', 'Legacy', 1, 2);
+      INSERT INTO jobs (id, tenant_id, kind, payload, status, priority, cost, created_at, available_at, updated_at, max_attempts)
+        VALUES ('legacy-job', 'legacy', 'echo', '{}', 'queued', 1, 1, 1, 1, 1, 3);
+      INSERT INTO job_events (job_id, at, event, details) VALUES ('legacy-job', 1, 'submitted', '{}');`);
+  } finally {
+    await pool.end();
+  }
+  const store = await openPostgresStore(url);
+  cleanups.push(() => store.close());
+  assert.equal((await store.getJob('legacy-job')).events[0].event, 'submitted');
+  assert.equal((await store.cancel('legacy-job', 'migration-check')).status, 'cancelled');
+  const reopened = await openPostgresStore(url);
+  cleanups.push(() => reopened.close());
+  assert.deepEqual((await reopened.getJob('legacy-job')).events.map(({ event }) => event), ['submitted', 'cancelled']);
 });

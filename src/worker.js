@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { executeJob, loadHandlers } from './handlers.js';
 import { identifier, integer } from './validation.js';
 
 const coordinators = (process.env.FAIRSLOT_URLS ?? process.env.FAIRSLOT_URL ?? 'http://127.0.0.1:4317')
@@ -15,7 +16,9 @@ const worker = identifier(process.env.FAIRSLOT_WORKER_ID ??
   `${hostname().replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 20) || 'worker'}-${randomUUID().slice(0, 8)}`, 'worker ID');
 const slots = integer(Number(process.env.FAIRSLOT_SLOTS ?? 1), 1, 64, 'worker slots');
 const headers = { 'Content-Type': 'application/json' };
-if (process.env.FAIRSLOT_KEY) headers.Authorization = `Bearer ${process.env.FAIRSLOT_KEY}`;
+const key = process.env.FAIRSLOT_WORKER_KEY ?? process.env.FAIRSLOT_KEY;
+if (key) headers.Authorization = `Bearer ${key}`;
+const handlers = await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE);
 const shutdown = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
 
@@ -38,36 +41,25 @@ async function post(path, body, timeout = 3_000) {
   }
 }
 
-async function handle(job, signal) {
-  if (job.kind === 'echo') return { ok: true, result: job.payload };
-  if (job.kind === 'hash') {
-    return { ok: true, result: { sha256: createHash('sha256').update(JSON.stringify(job.payload)).digest('hex') } };
-  }
-  if (job.kind === 'wait' || job.kind === 'flaky') {
-    const duration = job.payload.duration_ms ?? 250;
-    await sleep(duration, undefined, { signal });
-    if (job.kind === 'flaky' && job.attempts <= (job.payload.fail_attempts ?? 1)) {
-      return { ok: false, error: 'Simulated transient handler failure', retryable: true };
-    }
-    return { ok: true, result: { duration_ms: duration } };
-  }
-  return { ok: false, error: 'Handler unavailable on this worker', retryable: false };
-}
-
 async function processJob(job) {
   const path = `/jobs/${job.id}`;
   const lease = { lease_token: job.lease_token };
   const controller = new AbortController();
+  const cancellation = new AbortController();
   const interval = Math.floor(job.lease_ms / 3);
   const heartbeat = (async () => {
     let delay = interval;
     while (!controller.signal.aborted) {
       await sleep(delay, undefined, { signal: controller.signal });
       try {
-        await post(`${path}/heartbeat`, lease, interval);
+        const heartbeat = await post(`${path}/heartbeat`, lease, interval);
+        if (heartbeat.cancel_requested) {
+          cancellation.abort();
+          return;
+        }
         delay = interval;
       } catch (error) {
-        if (error.status === 409 || error.status === 401) controller.abort();
+        if ([401, 403, 409].includes(error.status)) controller.abort();
         delay = Math.floor(interval / 2);
       }
     }
@@ -76,7 +68,11 @@ async function processJob(job) {
   });
 
   try {
-    const outcome = await handle(job, controller.signal);
+    const signal = AbortSignal.any([controller.signal, cancellation.signal]);
+    const outcome = await executeJob(handlers, job, signal).catch((error) => {
+      if (!cancellation.signal.aborted || controller.signal.aborted) throw error;
+      return { ok: false, error: 'Cancellation acknowledged', retryable: false };
+    });
     while (!controller.signal.aborted) {
       try {
         await post(`${path}/finish`, { ...lease, ...outcome }, interval);
