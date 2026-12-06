@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
+import { createLogger, errorFields } from './logging.js';
+import { lockWaitHistogram } from './metrics.js';
 import { tenants } from './scenario.js';
 import { Ledger } from './store.js';
 
-const migrations = ['001-initial.sql', '002-operations.sql'].map((file) => new URL(`./migrations/${file}`, import.meta.url));
+const migrations = ['001-initial.sql', '002-operations.sql', '003-metrics.sql']
+  .map((file) => new URL(`./migrations/${file}`, import.meta.url));
 
 class PostgresSession {
   tenantOrder = 'seq';
@@ -91,7 +94,8 @@ export async function openPostgresStore(connectionString, { clock, ...options } 
       },
     },
   });
-  pool.on('error', (error) => console.error('Idle PostgreSQL connection failed:', error.message));
+  const log = options.log ?? createLogger('coordinator');
+  pool.on('error', (error) => log('error', 'database_idle_connection_failed', errorFields(error)));
   try {
     await migrate(pool);
   } catch (error) {
@@ -99,15 +103,20 @@ export async function openPostgresStore(connectionString, { clock, ...options } 
     throw error;
   }
 
+  const schedulerLockWait = lockWaitHistogram();
   return new Ledger({
     transaction(work, { readOnly = false } = {}) {
       const begin = readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL READ COMMITTED';
       return transact(pool, begin, async (client) => {
         // Serialize ledger writes across replicas, then sample database time for lease decisions.
-        if (!readOnly) await client.query('SELECT id FROM scheduler_state WHERE id = 1 FOR UPDATE');
+        if (!readOnly) {
+          const waiting = performance.now();
+          await client.query('SELECT id FROM scheduler_state WHERE id = 1 FOR UPDATE');
+          schedulerLockWait.observe(performance.now() - waiting);
+        }
         return work(new PostgresSession(client, clock));
       });
     },
     close: () => pool.end(),
-  }, options);
+  }, { ...options, schedulerLockWait });
 }

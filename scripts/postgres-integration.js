@@ -105,6 +105,18 @@ test('PostgreSQL coordinators share claims and a worker survives the loss of its
   const dispatches = jobs.flatMap(({ events }) => events.filter(({ event }) => event === 'claimed')
     .map(({ details }) => details.dispatch)).sort((left, right) => left - right);
   assert.deepEqual(dispatches, Array.from({ length: 11 }, (_, index) => index + 1));
+
+  const scrapes = await Promise.all([b, restarted.base].map(async (base) => {
+    const response = await fetch(`${base}/metrics`, { signal: AbortSignal.timeout(3_000) });
+    assert.equal(response.status, 200);
+    return response.text();
+  }));
+  const durable = (scrape) => scrape.split('\n').filter((line) => line.startsWith('fairslot_jobs_completed_total{'));
+  assert.deepEqual(durable(scrapes[0]), durable(scrapes[1]));
+  assert.equal(durable(scrapes[0]).reduce((total, line) => total + Number(line.split(' ').at(-1)), 0), 11);
+  const lockCount = (scrape) => Number(/^fairslot_scheduler_lock_wait_seconds_count (\d+)$/m.exec(scrape)?.[1]);
+  assert.ok(lockCount(scrapes[0]) > 0);
+  assert.ok(lockCount(scrapes[1]) < lockCount(scrapes[0]));
 });
 
 test('PostgreSQL migrates an existing v1 ledger and keeps its job audit history', { timeout: 15_000 }, async (t) => {

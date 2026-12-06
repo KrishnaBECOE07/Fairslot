@@ -32,7 +32,8 @@ export async function openPostgresFixture() {
       }
     }
   }
-  return { url: url.toString(), cleanups, close };
+  return { url: url.toString(), cleanups, close,
+    version: async () => (await pool.query('SHOW server_version')).rows[0].server_version };
 }
 
 export async function postgresFixture(t) {
@@ -59,15 +60,17 @@ export async function startPostgresCoordinator(url, cleanups, { leaseMs = 6_000 
   const running = launchProcess('src/server.js', {
     FAIRSLOT_DATABASE_URL: url, FAIRSLOT_HOST: '127.0.0.1', FAIRSLOT_PORT: '0',
     FAIRSLOT_KEY: '', FAIRSLOT_CREDENTIALS_FILE: '', FAIRSLOT_PUBLIC_ORIGIN: '', FAIRSLOT_HANDLERS_MODULE: '',
-    FAIRSLOT_LEASE_MS: String(leaseMs), FAIRSLOT_AGING_MS: '30000',
+    FAIRSLOT_LEASE_MS: String(leaseMs), FAIRSLOT_AGING_MS: '30000', FAIRSLOT_LOG_LEVEL: 'error',
   }, cleanups, 'pipe');
   const lines = createInterface({ input: running.child.stdout });
   try {
     const base = await Promise.race([
       once(lines, 'line', { signal: AbortSignal.timeout(8_000) }).then(([line]) => {
-        const match = /^FairSlot coordinator listening on (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
-        if (!match) throw new Error(`Unexpected coordinator output: ${line}`);
-        return match[1];
+        const { event, url: address } = JSON.parse(line);
+        if (event !== 'coordinator_ready' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(address)) {
+          throw new Error(`Unexpected coordinator output: ${line}`);
+        }
+        return address;
       }),
       running.exit.then(([code, signal]) => {
         throw new Error(`Coordinator exited before it was ready (${signal ?? `code ${code}`}).`);

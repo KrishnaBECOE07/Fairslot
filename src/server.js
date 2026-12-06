@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { loadCredentials, makeAuthenticator, requireRole } from './auth.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
+import { createLogger, errorFields, requestId } from './logging.js';
+import { prometheusMetrics } from './metrics.js';
 import { simulate } from './scenario.js';
 import { jobStatuses, Store } from './store.js';
 import { ApiError, identifier, integer, normalizeJob, normalizeQuotas, normalizeTenant, object } from './validation.js';
@@ -50,10 +52,21 @@ function workerIdentity(principal, supplied) {
 }
 
 export function makeServer(store, {
-  key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers,
+  key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers, log = createLogger('coordinator'),
 } = {}) {
   const authenticate = makeAuthenticator(credentials, key);
   return createServer({ requestTimeout: 15_000 }, async (request, response) => {
+    const correlation = requestId(request.headers['x-request-id']);
+    const started = performance.now();
+    const context = { request_id: correlation, method: request.method };
+    response.setHeader('X-Request-Id', correlation);
+    response.once('finish', () => {
+      const status = response.statusCode;
+      const severity = status >= 500 ? 'error' : status >= 400 ? 'warn' :
+        request.method === 'GET' || status === 204 || context.route === '/api/worker/jobs/:id/heartbeat' ? 'debug' : 'info';
+      log(severity, 'http_request', { route: 'unmatched', ...context, status,
+        duration_ms: Number((performance.now() - started).toFixed(3)) });
+    });
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
@@ -70,37 +83,54 @@ export function makeServer(store, {
       const method = request.method;
 
       if (method === 'GET' && staticFiles.has(pathname)) {
+        context.route = pathname;
         const [file, mime] = staticFiles.get(pathname);
         response.writeHead(200, { 'Content-Type': mime });
         return response.end(readFileSync(new URL(`../web/${file}`, import.meta.url)));
       }
-      if (method === 'GET' && pathname === '/health') return json(response, 200, { status: 'ok' });
+      if (method === 'GET' && pathname === '/health') {
+        context.route = '/health';
+        return json(response, 200, { status: 'ok' });
+      }
       const principal = authenticate(request.headers.authorization);
+      context.role = principal.role;
       const tenantId = principal.role === 'tenant' ? principal.id : undefined;
       if (tenantId !== undefined) await store.consumeTenantRequest(tenantId);
 
+      if (method === 'GET' && pathname === '/metrics') {
+        context.route = '/metrics';
+        requireRole(principal, 'operator', 'monitor');
+        const payload = prometheusMetrics(await store.metrics());
+        response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+        return response.end(payload);
+      }
       if (method === 'GET' && pathname === '/api/dashboard') {
+        context.route = pathname;
         requireRole(principal, 'operator');
         const filter = url.searchParams.get('status');
         if (filter !== null && !jobStatuses.includes(filter)) throw new ApiError(400, 'Unknown status filter.');
         return json(response, 200, await store.dashboard(filter));
       }
       if (method === 'GET' && pathname === '/api/lab') {
+        context.route = pathname;
         requireRole(principal, 'operator');
         const bulk = integer(Number(url.searchParams.get('bulk') ?? 100_000), 100, 200_000, 'bulk');
         const workers = integer(Number(url.searchParams.get('workers') ?? 4), 1, 64, 'workers');
         return json(response, 200, simulate({ bulk, workers }));
       }
       if (method === 'POST' && pathname === '/api/tenants') {
+        context.route = pathname;
         requireRole(principal, 'operator');
         return json(response, 201, await store.addTenant(normalizeTenant(await readJson(request))));
       }
       const quotas = pathname.match(/^\/api\/tenants\/([a-zA-Z0-9._-]+)\/quotas$/);
       if (method === 'PATCH' && quotas) {
+        context.route = '/api/tenants/:id/quotas';
         requireRole(principal, 'operator');
         return json(response, 200, await store.updateQuotas(identifier(quotas[1], 'tenant_id'), normalizeQuotas(await readJson(request))));
       }
       if (method === 'POST' && pathname === '/api/jobs') {
+        context.route = pathname;
         requireRole(principal, 'tenant', 'operator');
         const body = await readJson(request);
         if (tenantId !== undefined) {
@@ -110,26 +140,35 @@ export function makeServer(store, {
           body.tenant_id = tenantId;
         }
         const result = await store.submit(normalizeJob(body, handlers));
+        context.job_id = result.job.id;
         return json(response, result.created ? 201 : 200, result.job);
       }
       const detail = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9-]+)$/);
       if (method === 'GET' && detail) {
+        context.route = '/api/jobs/:id';
         requireRole(principal, 'tenant', 'operator');
-        return json(response, 200, await store.getJob(detail[1], tenantId));
+        const job = await store.getJob(detail[1], tenantId);
+        context.job_id = job.id;
+        return json(response, 200, job);
       }
       const action = pathname.match(/^\/api\/jobs\/([a-zA-Z0-9-]+)\/(cancel|replay)$/);
       if (method === 'POST' && action) {
-        requireRole(principal, 'operator');
         const [, id, operation] = action;
+        context.route = `/api/jobs/:id/${operation}`;
+        requireRole(principal, 'operator');
         if (operation === 'cancel') {
           const job = await store.cancel(id, principal.id);
+          context.job_id = job.id;
           return json(response, job.status === 'running' ? 202 : 200, job);
         }
         const result = await store.replay(id, principal.id);
+        context.job_id = result.job.id;
+        context.source_job_id = id;
         return json(response, result.created ? 201 : 200, result.job);
       }
 
       if (method === 'POST' && pathname === '/api/demo') {
+        context.route = pathname;
         requireRole(principal, 'operator');
         await readJson(request);
         const jobs = [
@@ -150,6 +189,7 @@ export function makeServer(store, {
         return json(response, 201, { queued: (await store.submitBatch(jobs)).length });
       }
       if (method === 'POST' && pathname === '/api/worker/v1/register') {
+        context.route = pathname;
         requireRole(principal, 'worker');
         const body = await readJson(request);
         const worker = workerIdentity(principal, body.worker_id);
@@ -159,28 +199,40 @@ export function makeServer(store, {
       }
       const workerRoute = pathname.match(/^\/api\/worker\/(?:v1\/)?(.+)$/)?.[1];
       if (method === 'POST' && workerRoute === 'claim') {
+        context.route = '/api/worker/claim';
         requireRole(principal, 'worker');
         const body = await readJson(request);
         const worker = workerIdentity(principal, body.worker_id);
         const job = await store.claim(worker, { requireRegistration: principal.role === 'worker', maxSlots: principal.max_slots });
-        if (job) return json(response, 200, job);
+        if (job) {
+          context.job_id = job.id;
+          return json(response, 200, job);
+        }
         response.writeHead(204);
         return response.end();
       }
       const lease = workerRoute?.match(/^jobs\/([a-zA-Z0-9-]+)\/(heartbeat|finish)$/);
       if (method === 'POST' && lease) {
-        requireRole(principal, 'worker');
         const [, id, operation] = lease;
+        context.route = `/api/worker/jobs/:id/${operation}`;
+        requireRole(principal, 'worker');
         const body = await readJson(request, 131_072);
         const token = identifier(body.lease_token, 'lease_token');
         const worker = principal.role === 'worker' ? principal.id : undefined;
-        if (operation === 'heartbeat') return json(response, 200, await store.heartbeat(id, token, worker));
+        if (operation === 'heartbeat') {
+          const result = await store.heartbeat(id, token, worker);
+          if (id.length <= 64) context.job_id = id;
+          return json(response, 200, result);
+        }
         if (typeof body.ok !== 'boolean') throw new ApiError(400, 'ok must be a boolean.');
         if (!body.ok && (typeof body.error !== 'string' || !body.error.trim() || body.error.length > 500 ||
             typeof body.retryable !== 'boolean')) {
           throw new ApiError(400, 'A failure requires an error message up to 500 characters and a retryable boolean.');
         }
-        return json(response, 200, await store.finish(id, token, body, worker));
+        if (body.handler_duration_ms !== undefined) integer(body.handler_duration_ms, 0, 86_400_000, 'handler_duration_ms');
+        const job = await store.finish(id, token, body, worker);
+        context.job_id = job.id;
+        return json(response, 200, job);
       }
       throw new ApiError(404, 'Route not found.');
     } catch (error) {
@@ -189,7 +241,7 @@ export function makeServer(store, {
         if (error.retryAfter !== undefined) response.setHeader('Retry-After', error.retryAfter);
         return json(response, error.status, { error: error.message });
       }
-      console.error(error);
+      Object.assign(context, errorFields(error));
       return json(response, 500, { error: 'Coordinator could not process the request.' });
     }
   });
@@ -197,7 +249,7 @@ export function makeServer(store, {
 
 export function startCoordinator({
   host = '127.0.0.1', port = 4317, filename = resolve('data/fairslot.db'),
-  key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store,
+  key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store, log = createLogger('coordinator'),
 } = {}) {
   const localOnly = localHosts.includes(host);
   if (!localOnly && !credentials) throw new Error('A FAIRSLOT_CREDENTIALS_FILE is required for a non-loopback bind.');
@@ -212,7 +264,7 @@ export function startCoordinator({
     if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true });
     store = new Store(filename, { leaseMs, agingMs });
   }
-  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers });
+  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log });
   let sweeping = false;
   const sweeper = setInterval(async () => {
     if (sweeping) return;
@@ -220,7 +272,7 @@ export function startCoordinator({
     try {
       await store.sweep();
     } catch (error) {
-      console.error('Lease sweep failed:', error);
+      log('error', 'lease_sweep_failed', errorFields(error));
     } finally {
       sweeping = false;
     }
@@ -228,7 +280,7 @@ export function startCoordinator({
   sweeper.unref();
   server.once('close', () => {
     clearInterval(sweeper);
-    store.close().catch((error) => console.error('Ledger close failed:', error));
+    store.close().catch((error) => log('error', 'ledger_close_failed', errorFields(error)));
   });
   server.listen(port, host);
   return server;
@@ -254,7 +306,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
   server.once('listening', () => {
     const { address, family, port } = server.address();
     const host = family === 'IPv6' ? `[${address}]` : address;
-    console.log(`FairSlot coordinator listening on http://${host}:${port}`);
+    createLogger('coordinator', { level: 'info' })('info', 'coordinator_ready', { url: `http://${host}:${port}` });
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
 }

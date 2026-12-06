@@ -23,7 +23,7 @@ test('scoped HTTP credentials isolate tenants, operators, and worker leases', as
   assert.throws(() => parseCredentials([...records, worker.credential]), /unique/);
   const credentials = parseCredentials(records);
   const store = new Store(':memory:', { clock: () => 10_000 });
-  const server = startCoordinator({ store, port: 0, credentials, publicOrigin: 'https://fairslot.example' });
+  const server = startCoordinator({ store, port: 0, credentials, publicOrigin: 'https://fairslot.example', log: () => {} });
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
     await store.close();
@@ -31,12 +31,12 @@ test('scoped HTTP credentials isolate tenants, operators, and worker leases', as
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  async function request(path, { key, method = 'GET', body, origin } = {}, status = 200) {
+  async function request(path, { key, method = 'GET', body, raw, origin, contentType = 'application/json' } = {}, status = 200) {
     const headers = {};
     if (key) headers.Authorization = `Bearer ${key}`;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (body !== undefined || raw !== undefined) headers['Content-Type'] = contentType;
     if (origin) headers.Origin = origin;
-    const response = await fetch(base + path, { method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
+    const response = await fetch(base + path, { method, headers, body: raw ?? JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
     const data = response.status === 204 ? null : await response.json();
     assert.equal(response.status, status, JSON.stringify(data));
     return { data, headers: response.headers };
@@ -47,6 +47,13 @@ test('scoped HTTP credentials isolate tenants, operators, and worker leases', as
   await request('/api/dashboard', { key: operator.credential.digest }, 401);
   await request('/api/dashboard', { key: operator.key, origin: 'https://unrelated.example' }, 403);
   await request('/api/dashboard', { key: operator.key, origin: 'https://fairslot.example' });
+  await request('/api/dashboard?status=invalid', { key: operator.key }, 400);
+  const write = { key: operator.key, method: 'POST' };
+  await request('/api/jobs', { ...write, raw: '{' }, 400);
+  await request('/api/jobs', { ...write, body: [] }, 400);
+  await request('/api/jobs', { ...write, body: {}, contentType: 'text/plain' }, 415);
+  await request('/api/jobs', { ...write, body: { tenant_id: 'lumen', kind: 'unknown' } }, 400);
+  await request('/api/jobs', { ...write, body: { tenant_id: 'lumen', kind: 'echo', payload: { data: 'x'.repeat(66_000) } } }, 413);
   await request('/api/dashboard', { key: north.key }, 403);
   await request('/api/dashboard', { key: worker.key }, 403);
   await request('/api/tenants', { key: north.key, method: 'POST', body: {} }, 403);
@@ -71,6 +78,7 @@ test('scoped HTTP credentials isolate tenants, operators, and worker leases', as
   assert.equal(leased.id, first.id);
   const finish = `/api/worker/v1/jobs/${leased.id}/finish`;
   const body = { ok: false, retryable: false, error: 'Permanent', lease_token: leased.lease_token };
+  await request(finish, { key: worker.key, method: 'POST', body: { ...body, handler_duration_ms: -1 } }, 400);
   await request(finish, { key: other.key, method: 'POST', body }, 409);
   await request(finish, { key: worker.key, method: 'POST', body });
   const replay = `/api/jobs/${first.id}/replay`;
@@ -81,7 +89,11 @@ test('scoped HTTP credentials isolate tenants, operators, and worker leases', as
   const config = '/api/tenants/northstar/quotas';
   await request(config, { key: north.key, method: 'PATCH', body: { requests_per_minute: 1 } }, 403);
   await request(config, { key: operator.key, method: 'PATCH', body: { max_payload_bytes: 16 } });
+  await request(config, { key: operator.key, method: 'PATCH', body: { max_queued_jobs: 1 } });
   await request('/api/jobs', { key: north.key, method: 'POST', body: { kind: 'echo', payload: { text: 'éééé' } } }, 413);
+  const queue = { key: north.key, method: 'POST', body: { kind: 'echo' } };
+  await request('/api/jobs', queue, 201);
+  await request('/api/jobs', queue, 429);
   await request(config, { key: operator.key, method: 'PATCH', body: { requests_per_minute: 1 } });
   const limited = await request(`/api/jobs/${first.id}`, { key: rotated.key }, 429);
   assert.equal(limited.headers.get('Retry-After'), '50');
@@ -114,7 +126,8 @@ test('upgrading the original SQLite schema preserves jobs, events, and database 
     db.exec(readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8'));
     db.exec(`INSERT INTO tenants (id, name, weight, max_running) VALUES ('legacy', 'Legacy', 1, 2);
       INSERT INTO jobs (id, tenant_id, kind, payload, status, priority, cost, created_at, available_at, updated_at, max_attempts)
-        VALUES ('legacy-job', 'legacy', 'echo', '{}', 'queued', 1, 1, 1, 1, 1, 3);
+        VALUES ('legacy-job', 'legacy', 'echo', '{}', 'queued', 1, 1, 1, 1, 1, 3),
+          ('legacy-failure', 'legacy', 'echo', '{}', 'dead_letter', 1, 1, 1, 1, 1, 3);
       INSERT INTO job_events (job_id, at, event, details) VALUES ('legacy-job', 1, 'submitted', '{}');`);
   } finally {
     db.close();
@@ -132,4 +145,7 @@ test('upgrading the original SQLite schema preserves jobs, events, and database 
   await store.close();
   store = new Store(filename);
   assert.equal((await store.getJob(job.id)).status, 'cancelled');
+  const { totals } = await store.metrics();
+  assert.equal(totals.find(({ metric }) => metric === 'dead_lettered').amount, 1);
+  assert.equal(totals.find(({ metric }) => metric === 'cancelled').amount, 1);
 });

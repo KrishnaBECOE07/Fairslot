@@ -165,6 +165,40 @@ function contract(name, open) {
       await store.consumeTenantRequest('northstar');
     });
 
+    test('a retry storm respects exponential backoff, reserved queue space and attempt limits', async (t) => {
+      const { store, submit, advance } = await engine(t, open);
+      const size = 12;
+      await store.updateQuotas('northstar', { max_queued_jobs: size, max_backlog: size });
+      const accepted = new Set();
+      for (let index = 0; index < size; index++) accepted.add((await submit({ max_attempts: 3 })).id);
+      await assert.rejects(submit(), { status: 429 });
+
+      for (const [wave, delay] of [500, 1_000, 0].entries()) {
+        const seen = new Set();
+        for (let index = 0; index < size; index++) {
+          const job = await store.claim('retry-worker');
+          assert.equal(job.attempts, wave + 1);
+          seen.add(job.id);
+          const finished = await store.finish(job.id, job.lease_token, { ok: false, retryable: true, error: 'Dependency unavailable' });
+          assert.equal(finished.status, delay ? 'queued' : 'dead_letter');
+        }
+        assert.deepEqual(seen, accepted);
+        assert.equal(await store.claim('retry-worker'), null);
+        if (delay) {
+          await assert.rejects(submit(), { status: 429 });
+          advance(delay - 1);
+          assert.equal(await store.claim('retry-worker'), null);
+          advance(1);
+        }
+      }
+      const { counts, dispatches } = await store.dashboard();
+      assert.equal(counts.queued, 0);
+      assert.equal(counts.dead_letter, size);
+      assert.equal(dispatches, size * 3);
+      const { totals } = await store.metrics();
+      assert.equal(totals.find(({ metric }) => metric === 'retries').amount, size * 2);
+    });
+
     test('cancellation holds an active lease until acknowledgment or expiry and prevents further dispatch', async (t) => {
       const { store, submit, advance } = await engine(t, open);
       await store.registerWorker('worker', 1);

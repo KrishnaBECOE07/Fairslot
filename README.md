@@ -6,6 +6,8 @@ In a **101,000-job simulation**, FairSlot reduced p95 queue wait for the three s
 
 FairSlot enforces isolation at admission and dispatch. Tenant keys can access their own jobs, quotas preserve room for retries, and registered worker slot limits hold across coordinator replicas. Operators can cancel work and replay dead letters through the console while keeping the original audit history.
 
+[Prometheus metrics and correlated logs](#observability) expose queue behavior and database contention. The [live benchmark matrix](#live-postgresql-benchmark) exercises weighted fairness, mixed costs, multiple replicas, and worker recovery.
+
 ## Run locally
 
 Requires Node.js 22.20 or newer. The default demo uses built-in Node.js modules and a local SQLite database.
@@ -93,10 +95,11 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 | `PATCH /api/tenants/{id}/quotas` | Operator only. Update one or more quotas. |
 | `GET /api/dashboard?status=running` | Read counts, tenants, workers, and up to 25 recent jobs. The status filter is optional and applies to the jobs list. |
 | `GET /api/lab?bulk=100000&workers=4` | Run the fixed-duration queue comparison. |
+| `GET /metrics` | Prometheus text exposition. Accessible to operator and monitor keys in scoped mode. |
 | `POST /api/worker/v1/register` | Record a `worker_id` and its advertised `slots` (1–64). |
 | `POST /api/worker/v1/claim` | Claim with a worker identity. Returns 204 when its registered capacity is full or no job is eligible. |
 | `POST /api/worker/v1/jobs/{id}/heartbeat` | Renew a current lease. `cancel_requested: true` signals that work should stop. |
-| `POST /api/worker/v1/jobs/{id}/finish` | Finish using `lease_token` and `ok`. Success takes an optional `result`. Failure requires `error` and `retryable`. |
+| `POST /api/worker/v1/jobs/{id}/finish` | Finish using `lease_token` and `ok`. Success takes an optional `result`. Failure requires `error` and `retryable`. Workers may report integer `handler_duration_ms`. |
 
 Requests with a body use `application/json`. Built-in handlers are `echo`, `hash`, `wait`, and `flaky`. Optional job fields include `priority` (0–2), estimated `cost` (1–1,000), `max_attempts` (1–10), and `delay_ms` (0–86,400,000). Register worker capacity before claiming in scoped mode. A capacity reduction below the worker's running lease count returns 409.
 
@@ -121,6 +124,36 @@ Set `FAIRSLOT_HANDLERS_MODULE=examples/report-handlers.js` on both the coordinat
 
 Handlers should observe the signal during asynchronous work and use a stable job ID when deduplicating external side effects. A timeout yields a retryable failure. `HandlerFailure` from `src/handlers.js` lets a handler specify whether a failure can retry. Keep the same registry across the worker pool and coordinators so every worker can execute admitted jobs.
 
+## Observability
+
+The local demo serves [metrics on loopback](http://127.0.0.1:4317/metrics). In scoped mode, generate a dedicated scrape key with `npm run key:generate -- monitor prometheus`, add the digest to the coordinator's credentials, and give Prometheus the raw key through a secret file. The endpoint uses the Prometheus text format with counters, gauges, and classic histograms. [Exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/) · [Scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config)
+
+```yaml
+scrape_configs:
+  - job_name: fairslot
+    metrics_path: /metrics
+    scheme: https
+    authorization:
+      credentials_file: /run/secrets/fairslot-monitor-key
+    static_configs:
+      - targets: ['fairslot.internal:443']
+```
+
+| Signal | Metric or calculation |
+| --- | --- |
+| Queue depth | `fairslot_jobs{status="queued"}` includes ready and delayed jobs. |
+| Throughput | `rate(fairslot_jobs_completed_total{outcome="succeeded"}[5m])` gives completed jobs per second by tenant. |
+| Queue wait and execution time | `fairslot_queue_wait_seconds` measures eligibility to claim. `fairslot_execution_duration_seconds` measures handler time reported by workers. |
+| Retry and lease recovery | `rate(fairslot_retries_total[5m])` and `rate(fairslot_lease_expirations_total[5m])`. Divide retries by the rate of `fairslot_queue_wait_seconds_count` for retries per dispatch. |
+| Dead letters | `fairslot_jobs_completed_total{outcome="dead_letter"}` counts jobs that reached dead letter, including original jobs with a replay. |
+| Worker utilization | Divide `fairslot_worker_slots{state="busy"}` by the sum of both slot states on a single ledger target. This measures leased worker capacity. |
+| Tenant service share | Divide a tenant's rate of `fairslot_dispatch_service_cost_total` by the total rate. Use `fairslot_tenant_weight` for the expected share while all compared tenants are eligible. |
+| Scheduler contention | `fairslot_scheduler_lock_wait_seconds` measures the PostgreSQL row-lock acquisition round trip, including database communication. |
+
+Use one scrape target per ledger when aggregating shared job metrics. Keep the `instance` label when comparing lock contention across replicas. Terminal counters include migrated jobs. The other counters and timing histograms start with this migration, and handler timing requires a worker that reports it. The lock histogram is local to each PostgreSQL coordinator process and resets on restart.
+
+Coordinators and workers write JSON logs to standard output. Each request returns `X-Request-Id`. Clients can send their own request ID, and a worker reuses its claim request ID for the attempt's heartbeats and finish. Join submission and worker logs on `job_id`. Log records omit authorization headers, lease tokens, and job payloads. Set `FAIRSLOT_LOG_LEVEL=debug` to include successful read requests, idle claims, and heartbeats.
+
 ## Verification
 
 ```sh
@@ -131,7 +164,7 @@ npm run benchmark
 npm run benchmark -- 50000 8
 ```
 
-The integration test uses a temporary database and a loopback port. It kills an active worker, verifies that the replacement recovers the job, and reopens the coordinator to check the persisted outcome. GitHub Actions is configured to run the SQLite and PostgreSQL suites and a small live benchmark on pushes and pull requests to `main`.
+The integration tests kill an active worker, verify that a replacement recovers the job, and reopen the coordinator to check the persisted outcome. The automated suite also covers role boundaries, malformed requests, quota enforcement, idempotency, competing claims, cancellation, replay, weighted service, and bounded retries under a failing workload. GitHub Actions runs the SQLite and PostgreSQL suites and a smaller version of the benchmark matrix.
 
 To run the same ledger contract against PostgreSQL and test failover between two coordinator processes, set `FAIRSLOT_TEST_DATABASE_URL` to a test database whose role can create schemas, then run `npm run test:postgres`. The tests create and remove their own schemas.
 
@@ -139,29 +172,37 @@ With 101,000 simulated jobs on four worker slots, all tenants start in the first
 
 ### Live PostgreSQL benchmark
 
-Set `FAIRSLOT_TEST_DATABASE_URL` as above and run:
+Set `FAIRSLOT_TEST_DATABASE_URL` as above and run the matrix.
 
 ```sh
 npm ci --include=optional
+npm run --silent benchmark:postgres -- --suite --jobs=120 --runs=3 --seed=42 > results.jsonl
+# Run just a worker-crash case or use the original 480-job comparison.
+npm run benchmark:postgres -- --suite --case=worker-crash --runs=1
 npm run benchmark:postgres
-# Override the bulk tenant's backlog. The other tenants still submit 120 jobs total.
-npm run benchmark:postgres -- 60
 ```
 
-Each case preloads a fresh schema through the HTTP API, then starts four workers with two slots each. The same 480 jobs run with one coordinator and with two coordinators sharing PostgreSQL. The benchmark checks that every job succeeded on its first attempt, dispatch numbers are unique and contiguous, each tenant stayed within its configured concurrency cap, and the first four claims include all four tenants. Its JSON output reports throughput and per-tenant p50, p95, and p99 dispatch wait.
+The matrix preloads each workload in a fresh PostgreSQL schema and launches real coordinators and workers. It varies worker count with equal weights, tests weights of 1:2:4, varies estimated costs and handler durations, compares one and two coordinators on the same mixed workload, and runs a noisy-neighbor case and a forced worker crash. The concurrent claims use both coordinators when a case starts two. Each case checks finished jobs, unique dispatches, and worker and tenant caps.
 
-Dispatch wait starts at the first claim for the preloaded backlog. Drain time ends at the last recorded success. Both use timestamps from PostgreSQL, excluding submission and worker startup. The workload uses the 25 ms wait handler with the default tenant caps. The coordinator failover test separately stops a coordinator while a worker lease is active and verifies completion through its peer.
+Queue and execution percentiles use the nearest-rank method. Overall queue wait covers every attempt from eligibility to claim, including time spent preloading a backlog after a job becomes eligible. Per-tenant wait uses first attempts. Throughput divides finished jobs by the time from first claim to final success. Service-share deviation uses estimated costs during the initial period when every participating tenant could claim work. Recovery time starts at a PostgreSQL timestamp sampled immediately before the benchmark kills the worker. Slot utilization measures occupied lease time across the available worker capacity, excluding the killed worker after the fault. Lock p95 is a bucket upper bound per coordinator.
 
-Two baseline runs per configuration on an Intel Core i5-12500H with Windows, Node.js 22.20.0, and PostgreSQL 17.4 produced these ranges. The database, coordinators, and workers shared one machine. These measurements precede the operator and admission-control upgrade.
+#### Measured results
 
-| Coordinators | Jobs per run | Drain time | Throughput | Smaller tenants' p95 dispatch wait |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 480 | 6.22–6.48 s | 74.1–77.1 jobs/s | 1.19–2.04 s |
-| 2 | 480 | 6.34–6.98 s | 68.8–75.7 jobs/s | 1.32–2.07 s |
+The table reports medians from three runs per configuration on one Windows machine with an Intel Core i5-12500H, 16 logical CPUs, 15.68 GiB RAM, Node.js 22.20.0, and PostgreSQL 17.4. All 10,560 jobs across the 21 runs completed. These results describe the recorded local workloads and machine. [Raw JSONL with p50/p95/p99, service shares, recovery, contention, and utilization](docs/postgres-benchmark-2026-12-06.jsonl)
 
-All four tenants appeared in the first four claims in every run. At fixed worker capacity, the measured throughput ranges overlap. Both coordinators still share one scheduler lock, so these runs provide a local baseline for comparing coordination overhead.
+| Workload | Coordinators | Workers × slots | Jobs per run | Jobs/s | Overall p95 queue wait |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Equal weights | 1 | 2 × 2 | 360 | 98.04 | 4.09 s |
+| Equal weights | 1 | 4 × 2 | 360 | 98.85 | 4.06 s |
+| Weights 1:2:4 | 1 | 4 × 2 | 360 | 97.99 | 4.41 s |
+| Mixed costs, weights 1:2:4 | 1 | 4 × 2 | 360 | 102.13 | 4.21 s |
+| Mixed costs, weights 1:2:4 | 2 | 4 × 2 | 360 | 89.69 | 4.91 s |
+| Noisy neighbor | 2 | 4 × 2 | 1,360 | 78.74 | 17.30 s |
+| Worker crash | 2 | 4 × 2 | 360 | 60.13 | 4.70 s |
 
-After this upgrade, a local rerun completed all 480 jobs per configuration on their first attempt, with all four tenants represented in the first four claims. The two-coordinator integration test also raced eight claims for a two-slot worker and issued exactly two leases.
+- In the six mixed-cost runs, estimated service shares stayed within **0.65 percentage points** of their configured targets over 209–211 dispatches with all tenants eligible. Lock-acquisition p95 fell in a bucket with a 50 ms upper bound on each measured coordinator.
+- In the noisy-neighbor case, the 1,200-job tenant's p95 wait reached **17.24–17.72 seconds**. The three smaller tenants' p95 waits ranged from **2.67 to 3.55 seconds**. All four tenants appeared in the first four claims in every run.
+- In each worker-crash run, two abandoned jobs were reclaimed and completed. The designated long job was reclaimed **3.79–4.13 seconds** after the pre-crash timestamp, including lease expiry, backoff, and waiting behind other runnable jobs.
 
 ## Configuration
 
@@ -182,5 +223,6 @@ After this upgrade, a local rerun completed all 480 jobs per configuration on th
 | `FAIRSLOT_PUBLIC_ORIGIN` | Coordinator | Unset. Configure the exact browser origin when forwarding HTTPS through a proxy. |
 | `FAIRSLOT_HANDLERS_MODULE` | Coordinator and worker | Unset. Path to a trusted module that registers extra kinds. |
 | `FAIRSLOT_KEY` | Coordinator and worker | Optional legacy shared API bearer key for loopback mode. |
+| `FAIRSLOT_LOG_LEVEL` | Coordinator and worker | `info`. Also accepts `debug`, `warn`, `error`, and `silent`. The coordinator always emits its startup record. |
 
-Use SQLite for a single local coordinator and PostgreSQL for multiple coordinators. See the project plan for retention, metrics, adaptive capacity, and production load validation.
+Use SQLite for a single local coordinator and PostgreSQL for multiple coordinators. See the project plan for retention, adaptive capacity, and production load validation.

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { recordJobMetrics } from './metrics.js';
 import { chargeService, selectTenant } from './policy.js';
 import { SQLite } from './sqlite.js';
 import { ApiError, quotaDefaults } from './validation.js';
@@ -13,10 +14,11 @@ function publicJob(row) {
 }
 
 export class Ledger {
-  constructor(database, { leaseMs = 6_000, agingMs = 30_000 } = {}) {
+  constructor(database, { leaseMs = 6_000, agingMs = 30_000, schedulerLockWait } = {}) {
     this.database = database;
     this.leaseMs = leaseMs;
     this.agingMs = agingMs;
+    this.schedulerLockWait = schedulerLockWait;
   }
 
   close() {
@@ -79,9 +81,10 @@ export class Ledger {
     });
   }
 
-  event(db, id, now, event, details) {
-    return db.run('INSERT INTO job_events (job_id, at, event, details) VALUES (?, ?, ?, ?)',
+  async event(db, id, now, event, details, tenant) {
+    await db.run('INSERT INTO job_events (job_id, at, event, details) VALUES (?, ?, ?, ?)',
       id, now, event, JSON.stringify(details));
+    if (tenant !== undefined) await recordJobMetrics(db, tenant, event, details);
   }
 
   jobRow(db, id) {
@@ -216,9 +219,10 @@ export class Ledger {
         eligible_tenants: candidates.length, service_before: service, service_after: charged,
         weight: tenant.weight, cost: job.cost, priority: job.priority,
         running: tenant.running + 1, max_running: tenant.max_running,
+        queue_wait_ms: Math.max(0, now - job.available_at),
         ...(workerSlots !== null && { worker_running: workerRunning + 1, worker_slots: workerSlots }),
         rule: aged ? 'aging' : 'priority',
-      });
+      }, tenant.id);
       return { ...publicJob(claimed), lease_token: token, lease_ms: this.leaseMs };
     });
   }
@@ -248,16 +252,17 @@ export class Ledger {
       const now = await db.now();
       const job = await this.currentLease(db, id, token, now, worker);
       await this.seen(db, job.worker_id, now);
+      const timing = outcome.handler_duration_ms === undefined ? {} : { handler_duration_ms: outcome.handler_duration_ms };
       if (job.cancel_requested_at !== null) {
-        await this.markCancelled(db, job, now, { reason: 'worker_finished', worker_id: job.worker_id });
+        await this.markCancelled(db, job, now, { reason: 'worker_finished', worker_id: job.worker_id, ...timing });
       } else if (outcome.ok) {
         await db.run(`
           UPDATE jobs SET status = 'succeeded', updated_at = ?, result = ?,
             lease_token = NULL, lease_until = NULL, worker_id = NULL WHERE id = ?
         `, now, JSON.stringify(outcome.result ?? null), id);
-        await this.event(db, id, now, 'succeeded', { attempt: job.attempts, worker_id: job.worker_id });
+        await this.event(db, id, now, 'succeeded', { attempt: job.attempts, worker_id: job.worker_id, ...timing }, job.tenant_id);
       } else {
-        await this.fail(db, job, now, outcome.error, outcome.retryable, 'handler_failed');
+        await this.fail(db, job, now, outcome.error, outcome.retryable, 'handler_failed', timing);
       }
       return publicJob(await this.jobRow(db, id));
     });
@@ -266,7 +271,7 @@ export class Ledger {
   async markCancelled(db, job, now, details) {
     await db.run(`UPDATE jobs SET status = 'cancelled', updated_at = ?, worker_id = NULL,
       lease_token = NULL, lease_until = NULL WHERE id = ?`, now, job.id);
-    await this.event(db, job.id, now, 'cancelled', { attempt: job.attempts, ...details });
+    await this.event(db, job.id, now, 'cancelled', { attempt: job.attempts, ...details }, job.tenant_id);
   }
 
   cancel(id, actor) {
@@ -302,7 +307,7 @@ export class Ledger {
     });
   }
 
-  async fail(db, job, now, error, retryable, reason) {
+  async fail(db, job, now, error, retryable, reason, timing = {}) {
     const retry = retryable && job.attempts < job.max_attempts;
     const available = retry ? now + Math.min(30_000, 500 * 2 ** (job.attempts - 1)) : job.available_at;
     await db.run(`
@@ -311,8 +316,9 @@ export class Ledger {
     `, retry ? 'queued' : 'dead_letter', now, error, available, job.id);
     await this.event(db, job.id, now, retry ? 'retry_scheduled' : 'dead_lettered', {
       attempt: job.attempts, worker_id: job.worker_id, reason, error,
+      ...timing,
       ...(retry ? { available_at: available } : {}),
-    });
+    }, job.tenant_id);
   }
 
   async recover(db, now) {
@@ -334,6 +340,23 @@ export class Ledger {
       SELECT 1 FROM jobs WHERE status = 'running' AND lease_until <= ? LIMIT 1
     `, await db.now()), { readOnly: true });
     if (expired) await this.database.transaction(async (db) => this.recover(db, await db.now()));
+  }
+
+  metrics() {
+    return this.database.transaction(async (db) => {
+      const now = await db.now();
+      const rows = await db.all('SELECT id, weight FROM tenants ORDER BY id');
+      const tenants = new Map(rows.map((tenant) => [tenant.id, { ...tenant, counts: { queued: 0, running: 0 } }]));
+      const groups = await db.all(`SELECT tenant_id, status, count(*) AS count FROM jobs
+        WHERE status IN ('queued', 'running') GROUP BY tenant_id, status`);
+      for (const { tenant_id, status, count } of groups) tenants.get(tenant_id).counts[status] = count;
+      const { busy, capacity } = await db.one(`SELECT COALESCE(sum(slots), 0) AS capacity,
+        COALESCE(sum((SELECT count(*) FROM jobs j WHERE j.worker_id = w.id AND j.status = 'running')), 0) AS busy
+        FROM workers w WHERE w.slots IS NOT NULL AND w.last_seen >= ?`, now - Math.max(10_000, this.leaseMs * 2));
+      const totals = await db.all('SELECT tenant_id, metric, bucket, samples, amount FROM metric_totals');
+      return { tenants: [...tenants.values()], workers: { busy: Number(busy), capacity: Number(capacity) }, totals,
+        schedulerLockWait: this.schedulerLockWait?.snapshot() };
+    }, { readOnly: true });
   }
 
   dashboard(status) {

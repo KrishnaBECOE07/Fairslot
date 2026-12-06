@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { ApiError, identifier, integer, object } from './validation.js';
 
-const roles = ['tenant', 'operator', 'worker'];
+const roles = ['tenant', 'operator', 'worker', 'monitor'];
 const tokenPattern = /^fs_[A-Za-z0-9_-]{43}$/;
 
 function digest(token) {
@@ -12,7 +12,7 @@ function digest(token) {
 function identity(record) {
   object(record, 'Credential');
   const { role, id } = record;
-  if (!roles.includes(role)) throw new Error('Credential role must be tenant, operator or worker.');
+  if (!roles.includes(role)) throw new Error('Credential role must be tenant, operator, worker or monitor.');
   identifier(id, 'Credential id');
   return role === 'worker'
     ? { role, id, max_slots: integer(record.max_slots ?? 64, 1, 64, 'max_slots') }

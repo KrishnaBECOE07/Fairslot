@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { executeJob, loadHandlers } from './handlers.js';
+import { createLogger, errorFields } from './logging.js';
 import { identifier, integer } from './validation.js';
 
 const coordinators = (process.env.FAIRSLOT_URLS ?? process.env.FAIRSLOT_URL ?? 'http://127.0.0.1:4317')
@@ -19,14 +20,16 @@ const headers = { 'Content-Type': 'application/json' };
 const key = process.env.FAIRSLOT_WORKER_KEY ?? process.env.FAIRSLOT_KEY;
 if (key) headers.Authorization = `Bearer ${key}`;
 const handlers = await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE);
+const log = createLogger('worker');
 const shutdown = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
 
-async function post(path, body, timeout = 3_000) {
+async function post(path, body, timeout = 3_000, requestId = randomUUID()) {
   const index = coordinatorIndex;
   try {
     const response = await fetch(new URL(`${workerApi}${path}`, coordinators[index]), {
-      method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
+      method: 'POST', headers: { ...headers, 'X-Request-Id': requestId }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeout),
     });
     if (response.status === 204) return null;
     const result = await response.json();
@@ -41,8 +44,9 @@ async function post(path, body, timeout = 3_000) {
   }
 }
 
-async function processJob(job) {
+async function processJob(job, requestId) {
   const path = `/jobs/${job.id}`;
+  const context = { request_id: requestId, job_id: job.id, worker_id: worker, attempt: job.attempts };
   const lease = { lease_token: job.lease_token };
   const controller = new AbortController();
   const cancellation = new AbortController();
@@ -52,7 +56,7 @@ async function processJob(job) {
     while (!controller.signal.aborted) {
       await sleep(delay, undefined, { signal: controller.signal });
       try {
-        const heartbeat = await post(`${path}/heartbeat`, lease, interval);
+        const heartbeat = await post(`${path}/heartbeat`, lease, interval, requestId);
         if (heartbeat.cancel_requested) {
           cancellation.abort();
           return;
@@ -64,18 +68,21 @@ async function processJob(job) {
       }
     }
   })().catch((error) => {
-    if (error.name !== 'AbortError') console.error(error.message);
+    if (error.name !== 'AbortError') log('error', 'heartbeat_failed', { ...context, ...errorFields(error) });
   });
 
   try {
     const signal = AbortSignal.any([controller.signal, cancellation.signal]);
+    const started = performance.now();
     const outcome = await executeJob(handlers, job, signal).catch((error) => {
       if (!cancellation.signal.aborted || controller.signal.aborted) throw error;
       return { ok: false, error: 'Cancellation acknowledged', retryable: false };
     });
+    const handler_duration_ms = Math.round(performance.now() - started);
     while (!controller.signal.aborted) {
       try {
-        await post(`${path}/finish`, { ...lease, ...outcome }, interval);
+        const result = await post(`${path}/finish`, { ...lease, ...outcome, handler_duration_ms }, interval, requestId);
+        log('info', 'job_finished', { ...context, outcome: result.status, handler_duration_ms });
         return;
       } catch (error) {
         if (error.status && error.status < 500) throw error;
@@ -83,7 +90,7 @@ async function processJob(job) {
       }
     }
   } catch (error) {
-    if (error.name !== 'AbortError' && error.status !== 409) console.error(`${job.id}: ${error.message}`);
+    if (error.name !== 'AbortError' && error.status !== 409) log('error', 'job_finish_failed', { ...context, ...errorFields(error) });
   } finally {
     controller.abort();
     await heartbeat;
@@ -93,15 +100,16 @@ async function processJob(job) {
 async function work() {
   let delay = 200;
   while (!shutdown.signal.aborted) {
+    const requestId = randomUUID();
     try {
-      const job = await post('/claim', { worker_id: worker });
+      const job = await post('/claim', { worker_id: worker }, 3_000, requestId);
       if (job) {
         delay = 200;
-        await processJob(job);
+        await processJob(job, requestId);
         continue;
       }
     } catch (error) {
-      if (delay === 200 || error.status === 401) console.error(`${worker}: ${error.message}`);
+      if (delay === 200 || error.status === 401) log('warn', 'claim_failed', { request_id: requestId, worker_id: worker, ...errorFields(error) });
       if (error.status === 401) {
         process.exitCode = 1;
         shutdown.abort();
@@ -117,15 +125,16 @@ async function work() {
 
 async function register() {
   while (!shutdown.signal.aborted) {
+    const requestId = randomUUID();
     try {
-      await post('/register', { worker_id: worker, slots });
+      await post('/register', { worker_id: worker, slots }, 3_000, requestId);
       return true;
     } catch (error) {
       if (error.status === 404) {
         workerApi = '/api/worker';
         return true;
       }
-      console.error(`${worker}: ${error.message}`);
+      log('warn', 'registration_failed', { request_id: requestId, worker_id: worker, ...errorFields(error) });
       if (error.status >= 400 && error.status < 500) {
         process.exitCode = 1;
         return false;
@@ -139,6 +148,6 @@ async function register() {
 }
 
 if (await register()) {
-  console.log(`${worker} online with ${slots} ${slots === 1 ? 'slot' : 'slots'}`);
+  log('info', 'worker_ready', { worker_id: worker, slots });
   await Promise.all(Array.from({ length: slots }, () => work()));
 }

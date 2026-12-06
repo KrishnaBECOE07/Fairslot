@@ -19,7 +19,7 @@ test('a replacement HTTP worker recovers a crashed attempt and its result surviv
   const children = [];
 
   async function listen() {
-    coordinator = startCoordinator({ port: 0, filename, leaseMs: 2_400 });
+    coordinator = startCoordinator({ port: 0, filename, leaseMs: 2_400, log: () => {} });
     await once(coordinator, 'listening');
     baseUrl = `http://127.0.0.1:${coordinator.address().port}`;
   }
@@ -103,7 +103,9 @@ test('a scoped worker runs an extension and acknowledges cancellation of an acti
   const credentials = parseCredentials([operator.credential, worker.credential]);
   const modulePath = 'examples/report-handlers.js';
   const handlers = await loadHandlers(modulePath);
-  const coordinator = startCoordinator({ port: 0, filename: ':memory:', leaseMs: 3_000, credentials, handlers });
+  const requests = [];
+  const coordinator = startCoordinator({ port: 0, filename: ':memory:', leaseMs: 3_000, credentials, handlers,
+    log: (_, event, fields) => { if (event === 'http_request') requests.push(fields); } });
   const cleanups = [];
   t.after(async () => {
     await Promise.all(cleanups.map((cleanup) => cleanup()));
@@ -144,4 +146,9 @@ test('a scoped worker runs an extension and acknowledges cancellation of an acti
   const cancelled = await untilStatus(wait.id, 'cancelled');
   assert.deepEqual(cancelled.events.map(({ event }) => event), ['submitted', 'claimed', 'cancellation_requested', 'cancelled']);
   assert.equal(cancelled.events.at(-1).details.reason, 'worker_finished');
+  const trail = requests.filter(({ job_id, role }) => job_id === wait.id && role === 'worker');
+  assert.equal(trail[0]?.route, '/api/worker/claim');
+  assert.ok(trail.some(({ route }) => route === '/api/worker/jobs/:id/heartbeat'));
+  assert.equal(trail.at(-1)?.route, '/api/worker/jobs/:id/finish');
+  assert.equal(new Set(trail.map(({ request_id }) => request_id)).size, 1);
 });
