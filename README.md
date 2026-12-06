@@ -1,12 +1,60 @@
 # FairSlot
 
-FairSlot is a multi-tenant background job engine. A tenant with a large backlog can use spare capacity while smaller tenants continue to get worker slots. Every dispatch records the scheduler decision alongside the job's attempts and outcome.
+[![CI on main](https://github.com/KrishnaBECOE07/Fairslot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KrishnaBECOE07/Fairslot/actions/workflows/ci.yml?query=branch%3Amain)
 
-In a **101,000-job simulation**, FairSlot reduced p95 queue wait for the three smaller tenants from about 105 minutes under FIFO to 47–91 seconds. A separate [live PostgreSQL benchmark](#live-postgresql-benchmark) runs the HTTP coordinator and worker processes and checks the durable claim history. [Project plan and architecture](docs/PROJECT-PLAN.md)
+**A multi-tenant background job engine that keeps small queues moving when one tenant floods the worker pool.** FairSlot uses weighted scheduling, leases work to independent workers, and records why each job was dispatched.
 
-FairSlot enforces isolation at admission and dispatch. Tenant keys can access their own jobs, quotas preserve room for retries, and registered worker slot limits hold across coordinator replicas. Operators can cancel work and replay dead letters through the console while keeping the original audit history.
+[Demo](#demo) · [Quick start](#run-locally) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
 
-[Prometheus metrics and correlated logs](#observability) expose queue behavior and database contention. The [live benchmark matrix](#live-postgresql-benchmark) exercises weighted fairness, mixed costs, multiple replicas, and worker recovery.
+| FIFO simulation | Live PostgreSQL benchmarks |
+| --- | --- |
+| **101,000 simulated jobs.** Smaller tenants' p95 queue wait fell from about 105 minutes under FIFO to 47–91 seconds. | **10,560 completed jobs across 21 runs.** Mixed-cost service shares stayed within 0.65 percentage points of the configured weights while all tenants were eligible. |
+
+## Demo
+
+[![24-second FairSlot demo showing a live queue, job retries and replay, and a simulated FIFO comparison](docs/media/fairslot-demo.gif)](docs/media/fairslot-demo.gif)
+
+The 24-second walkthrough follows a 115-job local workload, inspects and replays a dead letter, and reruns the Fairness Lab simulation with a different worker count.
+
+## Features
+
+| Capability | What FairSlot does |
+| --- | --- |
+| Fair scheduling | Allocates dispatches by estimated job cost and tenant weight. Priority aging helps older eligible jobs advance within a tenant. |
+| Tenant isolation | Scopes API keys to tenant, worker, operator, or monitor access. Admission quotas and transactional slot limits protect shared capacity. |
+| Failure recovery | Uses durable leases, heartbeats, bounded retries, and stale-lease rejection. PostgreSQL lets two coordinators share the same ledger. |
+| Operator workflow | Shows dispatch decisions and job history. Supports cancellation and audited dead-letter replay from the console. |
+| Observability and extensibility | Exposes Prometheus metrics and correlated JSON logs. Workers can load custom handlers with validation and deadlines. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    P["Job producers"] -->|Submit and read jobs| C["HTTP coordinator replicas"]
+    O["Operator console"] -->|Review, cancel, replay| C
+    W["Worker processes"] -->|Claim, heartbeat, finish| C
+    C -->|Transactional dispatch and leases| D[("Shared PostgreSQL ledger")]
+    M["Prometheus"] -->|Scrape metrics| C
+```
+
+PostgreSQL coordinators share job state, quotas, and scheduling decisions. The one-command demo runs a single coordinator and uses SQLite through the same ledger interface. [Architecture and scheduling policy](docs/PROJECT-PLAN.md#architecture)
+
+## Technology stack
+
+| Layer | Tools |
+| --- | --- |
+| API and workers | Node.js 22.20+, JavaScript ES modules, HTTP/JSON |
+| Storage | PostgreSQL for coordinator replicas, SQLite for local runs |
+| Operator console | HTML, CSS, and browser JavaScript |
+| Monitoring and CI | Prometheus exposition, JSON logs, Node.js test runner, GitHub Actions |
+
+## Screenshots
+
+| Operator dashboard | Fairness Lab |
+| --- | --- |
+| [![Operator dashboard showing live queue counts, tenant backlogs, and worker slots](docs/media/operator-dashboard.jpg)](docs/media/operator-dashboard.jpg) | [![Fairness Lab showing dispatch order and simulated p95 queue waits by tenant](docs/media/fairness-lab.jpg)](docs/media/fairness-lab.jpg) |
+
+[Open the job audit screenshot](docs/media/job-audit.jpg) to see a dispatch explanation, a retry, and the replay action.
 
 ## Run locally
 
@@ -154,21 +202,30 @@ Use one scrape target per ledger when aggregating shared job metrics. Keep the `
 
 Coordinators and workers write JSON logs to standard output. Each request returns `X-Request-Id`. Clients can send their own request ID, and a worker reuses its claim request ID for the attempt's heartbeats and finish. Join submission and worker logs on `job_id`. Log records omit authorization headers, lease tokens, and job payloads. Set `FAIRSLOT_LOG_LEVEL=debug` to include successful read requests, idle claims, and heartbeats.
 
-## Verification
+## Testing and verification
 
 ```sh
 npm test
 npm run test:integration
-npm run benchmark
-# Override the bulk backlog and worker slots
-npm run benchmark -- 50000 8
 ```
 
 The integration tests kill an active worker, verify that a replacement recovers the job, and reopen the coordinator to check the persisted outcome. The automated suite also covers role boundaries, malformed requests, quota enforcement, idempotency, competing claims, cancellation, replay, weighted service, and bounded retries under a failing workload. GitHub Actions runs the SQLite and PostgreSQL suites and a smaller version of the benchmark matrix.
 
 To run the same ledger contract against PostgreSQL and test failover between two coordinator processes, set `FAIRSLOT_TEST_DATABASE_URL` to a test database whose role can create schemas, then run `npm run test:postgres`. The tests create and remove their own schemas.
 
+## Benchmarks
+
+### FIFO simulation
+
+```sh
+npm run benchmark
+# Override the bulk backlog and worker slots
+npm run benchmark -- 50000 8
+```
+
 With 101,000 simulated jobs on four worker slots, all tenants start in the first dispatch wave under FairSlot. The smaller tenants' p95 queue waits range from 47.25 to 90.5 seconds, compared with 104.7 to 105.2 minutes under global FIFO. The comparison uses virtual time and fixed-duration jobs. It measures dispatch policy under that workload.
+
+![Simulated p95 queue wait for three smaller tenants. FairSlot takes 47 to 91 seconds and FIFO takes about 105 minutes. The time axis is logarithmic.](docs/media/benchmark-simulation.png)
 
 ### Live PostgreSQL benchmark
 
@@ -190,6 +247,8 @@ Queue and execution percentiles use the nearest-rank method. Overall queue wait 
 
 The table reports medians from three runs per configuration on one Windows machine with an Intel Core i5-12500H, 16 logical CPUs, 15.68 GiB RAM, Node.js 22.20.0, and PostgreSQL 17.4. All 10,560 jobs across the 21 runs completed. These results describe the recorded local workloads and machine. [Raw JSONL with p50/p95/p99, service shares, recovery, contention, and utilization](docs/postgres-benchmark-2026-12-06.jsonl)
 
+![Median throughput and p95 queue wait across seven live PostgreSQL workload configurations](docs/media/benchmark-postgresql.png)
+
 | Workload | Coordinators | Workers × slots | Jobs per run | Jobs/s | Overall p95 queue wait |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Equal weights | 1 | 2 × 2 | 360 | 98.04 | 4.09 s |
@@ -203,6 +262,13 @@ The table reports medians from three runs per configuration on one Windows machi
 - In the six mixed-cost runs, estimated service shares stayed within **0.65 percentage points** of their configured targets over 209–211 dispatches with all tenants eligible. Lock-acquisition p95 fell in a bucket with a 50 ms upper bound on each measured coordinator.
 - In the noisy-neighbor case, the 1,200-job tenant's p95 wait reached **17.24–17.72 seconds**. The three smaller tenants' p95 waits ranged from **2.67 to 3.55 seconds**. All four tenants appeared in the first four claims in every run.
 - In each worker-crash run, two abandoned jobs were reclaimed and completed. The designated long job was reclaimed **3.79–4.13 seconds** after the pre-crash timestamp, including lease expiry, backoff, and waiting behind other runnable jobs.
+
+## Design trade-offs and limitations
+
+- **Shared scheduler lock.** PostgreSQL serializes scheduler writes so replicas agree on dispatch order and lease limits. That lock can limit throughput under contention.
+- **At-least-once delivery.** A worker crash can leave a job eligible for another attempt. Handlers with external side effects should deduplicate by job ID. Running cancellation is cooperative until the worker acknowledges it or the lease expires.
+- **Estimated service share.** The scheduler divides estimated cost by tenant weight. Job duration, eligibility, and concurrency caps affect the share of wall-clock worker time each tenant receives.
+- **Deployment evidence.** The recorded load runs used one machine. Multi-host load validation, automated retention, and a verified backup-and-restore runbook remain on the roadmap. [Roadmap and acceptance criteria](docs/PROJECT-PLAN.md#roadmap-and-acceptance-criteria)
 
 ## Configuration
 
