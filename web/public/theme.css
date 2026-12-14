@@ -125,6 +125,10 @@ footer img { width: 24px; height: 24px }
   .line { gap: 6px }
   header .frame { gap: 34px }
 }
+@media (max-width: 880px) {
+  header .frame { gap: 20px }
+  nav { gap: 18px }
+}
 @media (max-width: 800px) {
   .hero, .pair { grid-template-columns: 1fr; gap: 20px }
   .hero { padding: 44px 0 30px }
@@ -144,7 +148,7 @@ footer img { width: 24px; height: 24px }
 @media (max-width: 680px) {
   .frame { width: 90% }
   header .frame { height: auto; flex-wrap: wrap; gap: 16px; padding: 14px 0 }
-  nav { order: 3; width: 100%; gap: 22px; font-size: 13px }
+  nav { order: 3; width: 100%; justify-content: space-between; gap: 8px; font-size: 13px }
   .comparison, .evidence { padding: 32px 0 }
   .panel { padding: 16px }
   .legend { gap: 6px 12px }
@@ -159,7 +163,7 @@ footer img { width: 24px; height: 24px }
   footer .brand { width: 100% }
 }
 @media (max-width: 380px) {
-  nav { gap: 14px }
+  nav { font-size: 12px }
   .hero .button { width: 100% }
   .control .actions { grid-template-columns: 1fr }
   .line b { min-width: 0 }

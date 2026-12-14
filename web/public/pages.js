@@ -63,7 +63,8 @@ function home() {
   </section>
   <section class="evidence"><h2>Tested on PostgreSQL</h2><p>21 local benchmark runs on one machine with real coordinator and worker processes.</p>
     <div class="numbers"><div><strong>10,560</strong>Jobs completed across all runs</div><div><strong>≤ 0.65 pp</strong>Service share error in mixed-cost runs</div><div><strong>3.79–4.13 s</strong>Time to reclaim the tracked job after a crash</div></div>
-    <a class="textlink" href="${repo}#live-postgresql-benchmark">Read the benchmark methodology ↗</a>
+    <div class="actions"><a class="button" href="performance/">Replay a worker workload →</a>
+    <a class="textlink" href="${repo}#live-postgresql-benchmark">Read the benchmark methodology ↗</a></div>
   </section>`;
 }
 
@@ -103,8 +104,19 @@ npm run demo</pre><p>Open <code>http://127.0.0.1:4317/console</code> and select 
     </div>`;
 }
 
-const pages = { home, demo, lab, docs };
-export const routes = { home: '', demo: 'Sandbox', lab: 'Fairness Lab', docs: 'How it works' };
+function performance() {
+  return `${heading('Recorded metrics · PostgreSQL', 'Performance replay', 'Explore a recorded Docker run with three workers, 115 queued jobs and one recovery drill. Drag the timeline or play at double speed. The full chart stays visible as the selected values change.')}
+  <div class="perf-controls">
+    <button id="replay-play" class="primary">▶ Play run</button><button id="replay-drill">Jump to drill</button>
+    <input type="range" id="replay-seek" aria-label="Recorded metrics snapshot" min="0" step="1">
+    <span id="replay-time"></span>
+  </div>
+  <p id="replay-phase" role="status"></p><div id="recorded-charts"></div>
+  <a class="textlink" href="${repo}#live-metrics">Run the live console and Grafana ↗</a>`;
+}
+
+const pages = { home, demo, lab, performance, docs };
+export const routes = { home: '', demo: 'Sandbox', lab: 'Fairness Lab', performance: 'Metrics', docs: 'How it works' };
 
 export function renderPage(page, prefix, local = false) {
   const brand = `<a class="brand" href="${prefix}"><img src="${prefix}web/public/mark.svg" width="30" height="30" alt="">FairSlot</a>`;
@@ -116,7 +128,8 @@ export function renderPage(page, prefix, local = false) {
   <link rel="icon" href="${prefix}web/public/mark.svg">
   <link rel="stylesheet" href="${prefix}web/public/theme.css">
   ${page === 'lab' ? `<link rel="stylesheet" href="${prefix}web/public/lab.css">` : ''}
-  <script type="module" src="${prefix}web/public/main.js"></script>
+  ${page === 'performance' ? `<link rel="stylesheet" href="${prefix}web/public/charts.css">` : ''}
+  <script type="module" src="${prefix}web/public/${page === 'performance' ? 'replay' : 'main'}.js"></script>
 </head>
 <body data-page="${page}"><header><div class="frame">
   ${brand}<nav aria-label="Main">${Object.entries(routes).filter(([id])=>id!=='home').map(([id,label])=>

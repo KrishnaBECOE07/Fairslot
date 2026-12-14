@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCredentials, makeAuthenticator, readSecret, requireRole } from './auth.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
 import { createLogger, errorFields, requestId } from './logging.js';
-import { prometheusMetrics } from './metrics.js';
+import { metricSnapshot, prometheusMetrics } from './metrics.js';
 import { publicRoutes } from './public-site.js';
 import { simulate } from './scenario.js';
 import { jobStatuses, Store } from './store.js';
@@ -19,6 +20,7 @@ const staticFiles = new Map([
   ['/console/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/recovery.js', ['recovery.js', 'text/javascript; charset=utf-8']],
+  ['/live.js', ['live.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
 const localHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
@@ -79,6 +81,16 @@ export function makeServer(store, {
   key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers, log = createLogger('coordinator'),
 } = {}) {
   const authenticate = makeAuthenticator(credentials, key);
+  const source = randomUUID();
+  // Coalesce simultaneous operator polls without a background sampling loop.
+  let snapshot;
+  function readSnapshot() {
+    if (!snapshot) {
+      snapshot = store.metrics().then(data => ({ ...metricSnapshot(data), source }))
+        .finally(() => setTimeout(() => { snapshot = null; }, 500).unref());
+    }
+    return snapshot;
+  }
   return createServer({ requestTimeout: 15_000 }, async (request, response) => {
     const correlation = requestId(request.headers['x-request-id']);
     const started = performance.now();
@@ -138,6 +150,11 @@ export function makeServer(store, {
         const payload = prometheusMetrics(await store.metrics());
         response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
         return response.end(payload);
+      }
+      if (method === 'GET' && pathname === '/api/metrics') {
+        context.route = pathname;
+        requireRole(principal, 'operator');
+        return json(response, 200, await readSnapshot());
       }
       if (method === 'GET' && pathname === '/api/dashboard') {
         context.route = pathname;

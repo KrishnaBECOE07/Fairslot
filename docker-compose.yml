@@ -143,6 +143,9 @@ services:
   grafana:
     image: grafana/grafana:13.4.0
     profiles: [monitoring]
+    # Match the dashboard version so Compose renews the single-file bind mount on upgrades.
+    labels:
+      org.fairslot.dashboard-version: "2"
     restart: unless-stopped
     depends_on:
       prometheus:

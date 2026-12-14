@@ -31,7 +31,13 @@ docker compose run --rm --no-deps -T setup node deploy/init.js grafana
 
 Open [FairSlot · Queue overview](http://127.0.0.1:3000/d/fairslot). Sign in as `admin` with the password from the second command. Grafana loads its data source and dashboard from [deploy/grafana](../deploy/grafana). The initial password is set on first startup. If you later change it in Grafana, use your new password.
 
-The dashboard shows queue depth, busy slots, successful jobs, retries, tenant backlogs, slot usage, throughput and estimated p95 queue wait. Prometheus samples every five seconds. Rate and percentile charts need multiple samples and recent work. Run a workload after the first scrape. The cumulative counters persist across application restarts.
+The 16 panels cover queue depth and age, worker capacity and utilization, throughput, retries and dead letters, tenant service share, lease expirations and reclaims, handler runtime, queue wait and PostgreSQL scheduler lock latency. The dashboard refreshes every five seconds. Prometheus scrapes every five seconds and retains seven days of data.
+
+1. Wait for two successful Prometheus scrapes, then open [Metrics](http://127.0.0.1:4317/console#metrics) and choose **Run live workload**.
+2. Compare the live charts with Grafana. The console uses roughly five seconds of history for rates and displays histogram bucket limits. Grafana estimates percentiles over a minute. Empty rate or latency charts can reflect a lack of recent activity.
+3. When the queue drains, [run a recovery drill](http://127.0.0.1:4317/console#recovery). The expiry and reclaim may appear in the same scrape. Check **Lease expiry and recovery** in Grafana and the job timeline for individual event times.
+
+Ledger counters persist across restarts. The reclaim counter begins when this version is installed. PostgreSQL lock measurements restart with each coordinator. [Metric definitions](../README.md#live-metrics)
 
 ## Configuration
 
@@ -69,6 +75,8 @@ npm run test:compose -- --monitoring
 npm run test:compose -- --monitoring --recovery
 ```
 
+The monitoring check runs every provisioned panel query through Grafana’s Prometheus data source. The recovery check also verifies that Prometheus scrapes the reclaim counter.
+
 | Symptom | Check |
 | --- | --- |
 | Port already in use | Stop the local Node demo or choose an unused host port in `.env`. |
@@ -76,6 +84,7 @@ npm run test:compose -- --monitoring --recovery
 | API responds but cannot run jobs | Compare [/health](http://127.0.0.1:4317/health) with [/ready](http://127.0.0.1:4317/ready). A 503 from readiness indicates the scheduler row could not be read. |
 | Worker unhealthy | Check `docker compose logs --tail 30 worker-1`. The probe expects a successful coordinator response within 15 seconds. Check the configured slot count. |
 | Monitoring unavailable | Inspect `docker compose --profile monitoring logs --tail 30 prometheus grafana` and the Prometheus target page. |
+| Old Grafana layout after an update | Run `docker compose --profile monitoring up --wait --no-deps --force-recreate grafana` to refresh the file mount and retain the named volume. The Compose dashboard label tracks the provisioned JSON version. |
 | Console asks for a key | Retrieve the operator key with the setup command above. The console deliberately forgets it on reload. |
 
 ## Data and deployment boundaries

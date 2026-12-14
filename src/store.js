@@ -267,6 +267,13 @@ export class Ledger {
       const job = aged ?? await db.one(byPriority, tenant.id, 2, now) ??
         await db.one(byPriority, tenant.id, 1, now) ?? await db.one(byPriority, tenant.id, 0, now);
       if (drill && job.id !== probeId) throw new Error('Unexpected drill dispatch.');
+      // Only the scheduler's retry event establishes lease loss. A handler can
+      // return the same error text without ever losing its lease.
+      let reclaimed = false;
+      if (job.attempts > 0) {
+        const previous = await db.one('SELECT event, details FROM job_events WHERE job_id = ? ORDER BY seq DESC LIMIT 1', job.id);
+        reclaimed = previous?.event === 'retry_scheduled' && JSON.parse(previous.details).reason === 'lease_expired';
+      }
       const charged = chargeService(service, job.cost, tenant.weight);
       const token = randomUUID();
       const dispatch = state.dispatches + 1;
@@ -280,6 +287,7 @@ export class Ledger {
       `, now, now, worker, token, now + this.leaseMs, job.id);
       await this.event(db, job.id, now, 'claimed', {
         worker_id: worker, attempt: job.attempts + 1, dispatch, lease_until: now + this.leaseMs,
+        ...(reclaimed && { reclaimed: true }),
         eligible_tenants: candidates.length, service_before: service, service_after: charged,
         weight: tenant.weight, cost: job.cost, priority: job.priority,
         running: tenant.running + 1, max_running: tenant.max_running,
@@ -411,14 +419,18 @@ export class Ledger {
       const now = await db.now();
       const rows = await db.all('SELECT id, weight FROM tenants ORDER BY id');
       const tenants = new Map(rows.map((tenant) => [tenant.id, { ...tenant, counts: { queued: 0, running: 0 } }]));
-      const groups = await db.all(`SELECT tenant_id, status, count(*) AS count FROM jobs
+      const groups = await db.all(`SELECT tenant_id, status, count(*) AS count, min(available_at) AS earliest FROM jobs
         WHERE status IN ('queued', 'running') GROUP BY tenant_id, status`);
-      for (const { tenant_id, status, count } of groups) tenants.get(tenant_id).counts[status] = count;
+      for (const { tenant_id, status, count, earliest } of groups) {
+        const tenant = tenants.get(tenant_id);
+        tenant.counts[status] = count;
+        if (status === 'queued') tenant.oldest_ready_ms = Math.max(0, now - earliest);
+      }
       const { busy, capacity } = await db.one(`SELECT COALESCE(sum(slots), 0) AS capacity,
         COALESCE(sum((SELECT count(*) FROM jobs j WHERE j.worker_id = w.id AND j.status = 'running')), 0) AS busy
         FROM workers w WHERE w.slots IS NOT NULL AND w.last_seen >= ?`, now - Math.max(10_000, this.leaseMs * 2));
       const totals = await db.all('SELECT tenant_id, metric, bucket, samples, amount FROM metric_totals');
-      return { tenants: [...tenants.values()], workers: { busy: Number(busy), capacity: Number(capacity) }, totals,
+      return { at: now, tenants: [...tenants.values()], workers: { busy: Number(busy), capacity: Number(capacity) }, totals,
         schedulerLockWait: this.schedulerLockWait?.snapshot() };
     }, { readOnly: true });
   }

@@ -11,9 +11,11 @@ test('Pages build is self-contained under a project subpath and excludes operato
   const files = publicSite();
   const root = 'https://example.org/Fairslot/';
   assert.deepEqual([...files.keys()].sort(), [
-    'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'src/lab.js', 'src/policy.js', 'src/scenario.js',
+    'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'performance/index.html',
+    'src/lab.js', 'src/policy.js', 'src/scenario.js', 'web/public/charts.css', 'web/public/charts.js',
     'web/public/lab-worker.js', 'web/public/lab.css', 'web/public/lab.js',
-    'web/public/main.js', 'web/public/mark.svg', 'web/public/sandbox.js', 'web/public/theme.css',
+    'web/public/main.js', 'web/public/mark.svg', 'web/public/recording.js', 'web/public/replay.js',
+    'web/public/sandbox.js', 'web/public/theme.css',
   ]);
   for (const [name, body] of files) {
     const source = body.toString();
@@ -41,7 +43,7 @@ test('public pages never grant access to the scoped coordinator', async t => {
     if (path === '/console') assert.match(await response.text(), /Unlock the console/);
     else assert.doesNotMatch(await response.text(), /Operator API key/);
   }
-  for (const path of ['/api/dashboard', '/api/lab', '/metrics', '/src/auth.js', '/src/server.js']) {
+  for (const path of ['/api/dashboard', '/api/lab', '/api/metrics', '/metrics', '/src/auth.js', '/src/server.js']) {
     assert.equal((await request(path)).status, 401);
   }
   assert.equal((await request('/api/demo', { method: 'POST' })).status, 401);

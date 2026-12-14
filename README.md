@@ -16,6 +16,8 @@
 
 **[Compare four schedulers in the Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/)**. Start with **Mixed costs** and switch to **Service shares**. Northstar and Lumen have the same weight, but a Northstar job costs eight times as much. See how each policy divides the work, then change the estimates and rerun.
 
+**[Replay real worker metrics](https://krishnabecoe07.github.io/Fairslot/performance/)**. Follow a recorded PostgreSQL run from a 115-job burst to an isolated recovery drill. Drag the timeline to compare queue wait, throughput, worker utilization and lock contention at the same instant.
+
 The public demo runs the scheduler’s tenant selection and service accounting in your browser. It simulates workers and leases on a virtual clock. Each tab has its own data, makes no API calls and requires no key. The recording below shows the local operator console with real worker processes.
 
 [![24-second FairSlot demo showing a live queue, job retries and replay, and a simulated FIFO comparison](docs/media/fairslot-demo.gif)](docs/media/fairslot-demo.gif)
@@ -84,7 +86,7 @@ docker compose run --rm --no-deps -T setup node deploy/init.js operator
 
 The second command prints your private local operator key. Paste it into the [operator console](http://127.0.0.1:4317/console) and choose **Run live workload**. On a fresh stack, the 115-job sample finishes with 113 successes and two intentional dead letters. The [landing page](http://127.0.0.1:4317/) still runs the isolated browser simulation.
 
-For an eight-panel dashboard, run `docker compose --profile monitoring up --build --wait`. Open [Grafana](http://127.0.0.1:3000/d/fairslot) as `admin` and get the generated password with `docker compose run --rm --no-deps -T setup node deploy/init.js grafana`. [Prometheus targets](http://127.0.0.1:9090/targets) are available with either configuration.
+For the 16-panel Grafana dashboard, run `docker compose --profile monitoring up --build --wait`. Open [Grafana](http://127.0.0.1:3000/d/fairslot) as `admin` and get the generated password with `docker compose run --rm --no-deps -T setup node deploy/init.js grafana`. [Prometheus targets](http://127.0.0.1:9090/targets) and [live console metrics](http://127.0.0.1:4317/console#metrics) are available with either configuration.
 
 Stop with `docker compose --profile monitoring down`. Named volumes retain jobs, metrics and credentials. See the [Docker guide](docs/DOCKER.md) for port overrides, health checks, verification and troubleshooting.
 
@@ -101,6 +103,7 @@ Open [the operator console](http://127.0.0.1:4317/console). Select **Run live wo
 The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. The [Pages workflow](.github/workflows/pages.yml) tests and publishes these files from `main`. The operator console and database stay on the coordinator.
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
+- **Metrics** charts live worker and scheduler activity. [Inspect the last minute or five minutes](#live-metrics) and pause on any sample.
 - **Recovery** follows a job through lease expiry, retry, reclaim and completion. [Run a crash drill](#watch-a-worker-recover-a-job) to see it live.
 - **Fairness Lab** compares FIFO, Round Robin, Weighted Round Robin and FairSlot. The [workload editor and results](#advanced-fairness-lab) run entirely in the browser.
 
@@ -184,6 +187,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 | `POST /api/recovery` | Operator only. Send `{}` to start one fixed drill. Returns 201 with the job ID, 403 if disabled, or 409 for a busy queue or no recently active worker. |
 | `GET /api/lab?bulk=100000&workers=4` | Original fixed-duration FIFO and FairSlot benchmark. The advanced browser lab runs locally and needs no API calls. |
 | `GET /metrics` | Prometheus text exposition. Accessible to operator and monitor keys in scoped mode. |
+| `GET /api/metrics` | Operator only. JSON snapshot with ledger time, slot and queue gauges, cumulative counters, estimated cost by tenant and histogram bins. |
 | `POST /api/worker/v1/register` | Record a `worker_id` and its advertised `slots` (1–64). |
 | `POST /api/worker/v1/claim` | Claim with a worker identity. Returns 204 when its registered capacity is full or no job is eligible. |
 | `POST /api/worker/v1/jobs/{id}/heartbeat` | Renew a current lease. `cancel_requested: true` signals that work should stop. |
@@ -214,6 +218,16 @@ Handlers should observe the signal during asynchronous work and use a stable job
 
 ## Observability
 
+### Live metrics
+
+Open [Metrics](http://127.0.0.1:4317/console#metrics), wait for the first sample and select **Run live workload**. This submits 115 real jobs. Watch the queue drain and use **Pause** or the slider to inspect all eight charts together. **Resume live** continues sampling. The SQLite demo omits the PostgreSQL lock measurement.
+
+The visible console polls about once a second. Concurrent viewers share a snapshot for 500 ms. Up to five minutes of samples stay in the tab and are cleared on lock or reload. Rates use counter differences over roughly five seconds. Queue wait and scheduler lock p50, p95 and p99 show upper bounds from histogram bins over the same interval. Idle intervals show a dash. Long gaps break the lines and a coordinator change starts a new history. Tenant share divides estimated dispatch cost since the left edge of the chart by total cost in that period.
+
+The [public replay](https://krishnabecoe07.github.io/Fairslot/performance/) uses [37 aggregate samples](web/public/recording.js) captured from three local Docker workers and PostgreSQL. The workload finished with 113 successes and two intentional dead letters. The following recovery drill added a successful job, an expired lease and a reclaim. The recording contains relative timestamps and aggregate measurements only. It runs without coordinator access.
+
+### Prometheus and Grafana
+
 The local demo serves [metrics on loopback](http://127.0.0.1:4317/metrics). In scoped mode, generate a dedicated scrape key with `npm run key:generate -- monitor prometheus`, add the digest to the coordinator's credentials, and give Prometheus the raw key through a secret file. The endpoint uses the Prometheus text format with counters, gauges, and classic histograms. [Exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/) · [Scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config)
 
 ```yaml
@@ -230,9 +244,10 @@ scrape_configs:
 | Signal | Metric or calculation |
 | --- | --- |
 | Queue depth | `fairslot_jobs{status="queued"}` includes ready and delayed jobs. |
+| Oldest ready job | `fairslot_oldest_ready_seconds` excludes jobs whose delay has yet to expire. Zero means no waiting time. |
 | Throughput | `rate(fairslot_jobs_completed_total{outcome="succeeded"}[5m])` gives completed jobs per second by tenant. |
 | Queue wait and execution time | `fairslot_queue_wait_seconds` measures eligibility to claim. `fairslot_execution_duration_seconds` measures handler time reported by workers. |
-| Retry and lease recovery | `rate(fairslot_retries_total[5m])` and `rate(fairslot_lease_expirations_total[5m])`. Divide retries by the rate of `fairslot_queue_wait_seconds_count` for retries per dispatch. |
+| Retry and lease recovery | Compare `rate(fairslot_lease_expirations_total[5m])` with `rate(fairslot_lease_reclaims_total[5m])`. A reclaim counts a new claim after an expiry retry. Expiry can also lead to cancellation or dead letter. `fairslot_retries_total` includes retries from handler failures. |
 | Dead letters | `fairslot_jobs_completed_total{outcome="dead_letter"}` counts jobs that reached dead letter, including original jobs with a replay. |
 | Worker utilization | Divide `fairslot_worker_slots{state="busy"}` by the sum of both slot states on a single ledger target. This measures leased worker capacity. |
 | Tenant service share | Divide a tenant's rate of `fairslot_dispatch_service_cost_total` by the total rate. Use `fairslot_tenant_weight` for the expected share while all compared tenants are eligible. |

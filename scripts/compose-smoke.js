@@ -38,7 +38,7 @@ async function json(url, authorization) {
 
 assert.equal((await json(base + '/ready')).status, 'ready');
 assert.equal((await request(base + '/console')).status, 200);
-for (const path of ['/api/dashboard', '/api/recovery', '/metrics']) {
+for (const path of ['/api/dashboard', '/api/recovery', '/api/metrics', '/metrics']) {
   assert.equal((await request(base + path)).status, 401);
 }
 await until(async () => {
@@ -46,6 +46,8 @@ await until(async () => {
   return ['worker-1','worker-2','worker-3'].every(id => workers.some(w => w.id === id && w.slots >= 1));
 }, 'Expected all three workers to register');
 console.log('Ready, scoped access enforced, three workers registered.');
+const initial = await json(base + '/api/metrics', auth);
+assert.ok(initial.capacity >= 3 && initial.lock.length > 0);
 
 const job = { tenant_id: 'lumen', kind: 'flaky', payload: { fail_attempts: 1, duration_ms: 100 },
   idempotency_key: 'compose-' + randomUUID() };
@@ -66,6 +68,11 @@ await until(async () => {
   return true;
 }, 'Expected a retry and successful completion');
 console.log('Idempotent submission, retry and successful completion verified.');
+await until(async () => {
+  const live = await json(base + '/api/metrics', auth);
+  return live.succeeded > initial.succeeded && live.retries > initial.retries &&
+    live.service.lumen > initial.service.lumen;
+}, 'The live metrics snapshot did not capture completed work');
 
 if (process.argv.includes('--recovery')) {
   const drill = await request(base + '/api/recovery', {
@@ -91,6 +98,12 @@ if (process.argv.includes('--recovery')) {
     return true;
   }, 'Expected a confirmed crash, expired lease, reassignment and completion');
   console.log('Recovery drill completed on a regular worker after the probe exited.');
+  const live = await json(base + '/api/metrics', auth);
+  assert.ok(live.lease_reclaims > initial.lease_reclaims && live.lease_expirations > initial.lease_expirations);
+  await until(async () => {
+    const { data } = await json(prometheus + '/api/v1/query?query=sum(fairslot_lease_reclaims_total)');
+    return Number(data.result[0]?.value[1]) > initial.lease_reclaims;
+  }, 'Prometheus did not scrape the reclaim counter');
 }
 
 await until(async () => {
@@ -101,11 +114,26 @@ await until(async () => {
 console.log('Prometheus target up.');
 
 if (process.argv.includes('--monitoring')) {
+  await until(async () => {
+    const q = encodeURIComponent('count_over_time(fairslot_worker_slots{state="busy"}[1m])');
+    const { data } = await json(prometheus + '/api/v1/query?query=' + q);
+    return Number(data.result[0]?.value[1]) >= 2;
+  }, 'Rate panels need two successful scrapes');
   const grafana = endpoint('grafana', 3000);
   const basic = 'Basic ' + Buffer.from('admin:' + secret('grafana')).toString('base64');
   const dashboard = await json(grafana + '/api/dashboards/uid/fairslot', basic);
-  assert.equal(dashboard.dashboard.panels.length, 8);
+  const panels = dashboard.dashboard.panels;
+  assert.equal(panels.length, 16);
   const health = await json(grafana + '/api/datasources/uid/fairslot-prometheus/health', basic);
   assert.equal(health.status, 'OK');
-  console.log('Grafana dashboard provisioned and connected to Prometheus.');
+  const proxy = grafana + '/api/datasources/proxy/uid/fairslot-prometheus/api/v1/query?query=';
+  for (const panel of panels) {
+    assert.equal(panel.datasource.uid, 'fairslot-prometheus');
+    for (const target of panel.targets) {
+      const result = await json(proxy + encodeURIComponent(target.expr), basic);
+      assert.equal(result.status, 'success', panel.title);
+      assert.ok(result.data.result.length > 0, panel.title);
+    }
+  }
+  console.log('All Grafana panels queried the provisioned Prometheus data source.');
 }

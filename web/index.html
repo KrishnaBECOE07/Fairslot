@@ -8,6 +8,7 @@
   <title>FairSlot · Operator console</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/web/public/lab.css">
+  <link rel="stylesheet" href="/web/public/charts.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -16,6 +17,7 @@
       <a class="brand" href="#overview" aria-label="FairSlot overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>FairSlot</a>
       <nav aria-label="Console">
         <a href="#overview" id="nav-overview" aria-current="page">Overview</a>
+        <a href="#metrics" id="nav-metrics">Metrics</a>
         <a href="#recovery" id="nav-recovery">Recovery</a>
         <a href="#lab" id="nav-lab">Fairness Lab</a>
       </nav>
@@ -88,6 +90,26 @@
         </div>
       </section>
       <footer><span>FairSlot <span class="footer-separator">/</span> v0.1</span><span id="last-updated"></span></footer>
+    </section>
+
+    <section id="metrics" aria-labelledby="metrics-heading" hidden>
+      <div class="page-head">
+        <div><p class="eyebrow">Operator console</p><h1 id="metrics-heading">Live metrics<span>.</span></h1>
+          <p class="lede">Samples every second while visible. Drag the timeline to inspect a snapshot.</p></div>
+        <div class="overview-actions">
+          <a class="button secondary" href="#recovery">Worker recovery ↗</a>
+          <button class="button primary" id="metrics-seed">▶ Run live workload</button>
+        </div>
+      </div>
+      <div class="perf-controls">
+        <button class="button secondary" id="live-toggle">Pause</button>
+        <select id="live-window" aria-label="Visible history">
+          <option value="60">Last minute</option><option value="300">Last 5 minutes</option>
+        </select>
+        <input type="range" id="live-position" aria-label="Inspect metrics snapshot" min="0" max="0" value="0" disabled>
+        <span id="live-status"></span>
+      </div>
+      <div id="live-plots"></div>
     </section>
 
     <section id="recovery" aria-labelledby="recovery-heading" hidden>

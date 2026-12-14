@@ -21,6 +21,7 @@ export function lockWaitHistogram() {
 export async function recordJobMetrics(db, tenant, event, details) {
   const observations = [];
   if (event === 'claimed') {
+    if (details.reclaimed) observations.push(['lease_reclaims', -1, 1]);
     observations.push(['dispatch_cost', -1, details.cost]);
     observations.push(['queue_wait', bucketOf(durationBucketsMs, details.queue_wait_ms), details.queue_wait_ms]);
   }
@@ -42,6 +43,27 @@ export async function recordJobMetrics(db, tenant, event, details) {
 
 function labelValue(value) {
   return String(value).replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('"', '\\"');
+}
+
+// Compact cumulative snapshots. Keep the raw, non-cumulative bin counts so
+// the console can subtract any two samples without averaging percentiles.
+export function metricSnapshot({ at, tenants, workers, totals, schedulerLockWait }) {
+  const counters = { succeeded: 0, retries: 0, dead_lettered: 0, lease_expirations: 0, lease_reclaims: 0 };
+  const costs = new Map(tenants.map(t => [t.id, 0]));
+  const wait = Array(durationBucketsMs.length + 1).fill(0);
+  for (const { tenant_id, metric, bucket, samples, amount } of totals) {
+    if (metric === 'queue_wait') wait[bucket] += samples;
+    else if (metric === 'dispatch_cost') costs.set(tenant_id, amount);
+    else if (Object.hasOwn(counters, metric)) counters[metric] += amount;
+  }
+  return {
+    at, ...workers, ...counters,
+    queued: tenants.reduce((n, t) => n + t.counts.queued, 0),
+    running: tenants.reduce((n, t) => n + t.counts.running, 0),
+    service: Object.fromEntries(costs),
+    wait, lock: schedulerLockWait?.map(bin => bin.samples) ?? null,
+    waitBounds: durationBucketsMs, lockBounds: lockBucketsMs,
+  };
 }
 
 export function prometheusMetrics({ tenants, workers, totals, schedulerLockWait }) {
@@ -78,11 +100,14 @@ export function prometheusMetrics({ tenants, workers, totals, schedulerLockWait 
   }
   type('fairslot_tenant_weight', 'gauge', 'Configured relative dispatch weight.');
   for (const { id, weight } of tenants) sample('fairslot_tenant_weight', weight, { tenant: id });
+  type('fairslot_oldest_ready_seconds', 'gauge', 'Age of the oldest eligible queued job, zero if none are ready.');
+  for (const tenant of tenants) sample('fairslot_oldest_ready_seconds', (tenant.oldest_ready_ms ?? 0) / 1000, { tenant: tenant.id });
 
   for (const [name, metric, help] of [
     ['fairslot_dispatch_service_cost_total', 'dispatch_cost', 'Estimated cost charged at dispatch.'],
     ['fairslot_retries_total', 'retries', 'Attempts rescheduled for retry.'],
-    ['fairslot_lease_expirations_total', 'lease_expirations', 'Expired running leases recovered by the coordinator.'],
+    ['fairslot_lease_expirations_total', 'lease_expirations', 'Running leases expired by the coordinator.'],
+    ['fairslot_lease_reclaims_total', 'lease_reclaims', 'New claims following a lease expiration retry.'],
   ]) {
     type(name, 'counter', help);
     for (const { id } of tenants) sample(name, counter(id, metric), { tenant: id });

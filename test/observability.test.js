@@ -12,7 +12,8 @@ test('Prometheus metrics reflect committed job transitions and require monitorin
   const operator = issueCredential('operator', 'operator');
   const monitor = issueCredential('monitor', 'prometheus');
   const tenant = issueCredential('tenant', 'northstar');
-  const credentials = parseCredentials([operator.credential, monitor.credential, tenant.credential]);
+  const worker = issueCredential('worker', 'worker');
+  const credentials = parseCredentials([operator.credential, monitor.credential, tenant.credential, worker.credential]);
   const logs = [];
   const log = createLogger('coordinator', { level: 'debug', write: (line) => logs.push(JSON.parse(line)) });
   const server = startCoordinator({ store, credentials, port: 0, log });
@@ -28,6 +29,8 @@ test('Prometheus metrics reflect committed job transitions and require monitorin
 
   for (const [path, key, expected] of [
     ['/metrics', undefined, 401], ['/metrics', tenant.key, 403], ['/api/dashboard', monitor.key, 403],
+    ['/api/metrics', undefined, 401], ['/api/metrics', tenant.key, 403],
+    ['/api/metrics', worker.key, 403], ['/api/metrics', monitor.key, 403],
   ]) {
     const response = await get(path, key);
     assert.equal(response.status, expected);
@@ -53,18 +56,22 @@ test('Prometheus metrics reflect committed job transitions and require monitorin
     return body;
   }
   const sample = (text, line) => assert.ok(text.split('\n').includes(line), line);
-  sample(await scrape(), 'fairslot_jobs{tenant="northstar",status="queued"} 1');
+  const delayed = await scrape();
+  sample(delayed, 'fairslot_jobs{tenant="northstar",status="queued"} 1');
+  sample(delayed, 'fairslot_oldest_ready_seconds{tenant="northstar"} 0');
   now += 249;
+  sample(await scrape(), 'fairslot_oldest_ready_seconds{tenant="northstar"} 0.049');
   const first = await store.claim('worker');
   let current = await scrape();
   sample(current, 'fairslot_worker_slots{state="busy"} 1');
   sample(current, 'fairslot_worker_slots{state="available"} 1');
-  await store.finish(id, first.lease_token, { ok: false, retryable: true, error: 'Transient', handler_duration_ms: 23 });
+  await store.finish(id, first.lease_token, { ok: false, retryable: true, error: 'Worker lease expired', handler_duration_ms: 23 });
   await assert.rejects(store.finish(id, first.lease_token, { ok: true, handler_duration_ms: 23 }), { status: 409 });
   now += 500;
   await store.claim('worker');
   now += 1_000;
   await store.sweep();
+  sample(await scrape(), 'fairslot_lease_reclaims_total{tenant="northstar"} 0');
   now += 1_000;
   const third = await store.claim('worker');
   await store.finish(id, third.lease_token, { ok: true, handler_duration_ms: 40 });
@@ -80,9 +87,25 @@ test('Prometheus metrics reflect committed job transitions and require monitorin
   sample(current, 'fairslot_dispatch_service_cost_total{tenant="northstar"} 9');
   sample(current, 'fairslot_retries_total{tenant="northstar"} 2');
   sample(current, 'fairslot_lease_expirations_total{tenant="northstar"} 1');
+  sample(current, 'fairslot_lease_reclaims_total{tenant="northstar"} 1');
   sample(current, 'fairslot_worker_slots{state="busy"} 0');
   assert.ok(!current.includes('fairslot_scheduler_lock_wait_seconds'));
   assert.ok(!current.includes(id));
+  const live = await get('/api/metrics', operator.key);
+  assert.equal(live.status, 200);
+  assert.equal(live.headers.get('cache-control'), 'no-store');
+  const data = await live.json();
+  assert.equal(data.at, now);
+  assert.equal(data.succeeded, 1);
+  assert.equal(data.lease_expirations, 1);
+  assert.equal(data.lease_reclaims, 1);
+  assert.equal(data.retries, 2);
+  assert.equal(data.service.northstar, 9);
+  assert.equal(data.lock, null);
+  assert.equal(data.wait.reduce((total, count) => total + count, 0), 3);
+  for (const secret of [id, operator.key, payloadMarker, third.lease_token]) {
+    assert.ok(!JSON.stringify(data).includes(secret));
+  }
 
   const invalid = await fetch(`${base}/health`, { headers: { 'X-Request-Id': 'invalid correlation id' } });
   assert.match(invalid.headers.get('X-Request-Id'), /^[0-9a-f-]{36}$/);

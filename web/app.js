@@ -1,5 +1,6 @@
 import { mountLab } from '/web/public/lab.js';
 import { recoveryView } from './recovery.js';
+import { liveView } from './live.js';
 
 const byId = (id) => document.getElementById(id);
 const numbers = new Intl.NumberFormat();
@@ -45,6 +46,7 @@ async function request(path, options) {
 
 function lockConsole(message = '') {
   operatorKey = '';
+  live.close(true);
   recovery.close();
   ++dashboardRequest;
   ++detailRequest;
@@ -300,19 +302,22 @@ async function inspectJob(id) {
 }
 
 const recovery = recoveryView({ request, inspectJob, lockConsole, connection, duration, describeEvent });
+const live = liveView({ request, lockConsole, connection });
 
 function navigate() {
   if (byId('console').hidden) return;
   const trace = location.hash.match(/^#recovery(?:\/([a-zA-Z0-9-]{1,64}))?$/);
-  const page = trace ? 'recovery' : location.hash === '#lab' ? 'lab' : 'overview';
+  const page = trace ? 'recovery' : location.hash === '#lab' ? 'lab' : location.hash === '#metrics' ? 'metrics' : 'overview';
   ++dashboardRequest;
   recovery.close();
-  for (const name of ['overview', 'lab', 'recovery']) {
+  live.close();
+  for (const name of ['overview', 'lab', 'recovery', 'metrics']) {
     byId(name).hidden = page !== name;
     if (name === page) byId('nav-' + name).setAttribute('aria-current', 'page');
     else byId('nav-' + name).removeAttribute('aria-current');
   }
   if (trace) recovery.open(trace[1]);
+  if (page === 'metrics') live.open();
   if (page === 'lab' && !labLoaded) {
     mountLab(byId('fairness-lab'));
     labLoaded = true;
@@ -349,19 +354,20 @@ byId('job-rows').addEventListener('click', (event) => {
   const button = event.target.closest('[data-job-id]');
   if (button) void inspectJob(button.dataset.jobId);
 });
-byId('seed').addEventListener('click', async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
+const workloadButtons = [byId('seed'), byId('metrics-seed')];
+for (const button of workloadButtons) button.addEventListener('click', async () => {
+  for (const control of workloadButtons) control.disabled = true;
   try {
     const result = await request('/api/demo', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
     });
     announce(`${numbers.format(result.queued)} jobs submitted across four tenants.`);
-    void refreshDashboard();
+    if (!byId('overview').hidden) void refreshDashboard();
   } catch (error) {
+    if (error.status === 401) return lockConsole();
     announce(error.message);
   } finally {
-    button.disabled = false;
+    for (const control of workloadButtons) control.disabled = false;
   }
 });
 window.addEventListener('hashchange', navigate);
