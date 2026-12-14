@@ -5,7 +5,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCredentials, makeAuthenticator, readSecret, requireRole } from './auth.js';
+import { makeAuthenticator, requireRole } from './auth.js';
+import { coordinatorConfig } from './config.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
 import { createLogger, errorFields, requestId } from './logging.js';
 import { metricSnapshot, prometheusMetrics } from './metrics.js';
@@ -15,6 +16,7 @@ import { jobStatuses, Store } from './store.js';
 import { ApiError, identifier, integer, normalizeJob, normalizeQuotas, normalizeTenant, object } from './validation.js';
 
 const demoFiles = publicRoutes();
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const staticFiles = new Map([
   ['/console', ['index.html', 'text/html; charset=utf-8']],
   ['/console/', ['index.html', 'text/html; charset=utf-8']],
@@ -77,6 +79,7 @@ async function runProbe(store, job, log) {
 }
 
 export function makeServer(store, {
+  production = false, revision = 'local',
   recoveryDrills = false,
   key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers, log = createLogger('coordinator'),
 } = {}) {
@@ -91,7 +94,7 @@ export function makeServer(store, {
     }
     return snapshot;
   }
-  return createServer({ requestTimeout: 15_000 }, async (request, response) => {
+  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (request, response) => {
     const correlation = requestId(request.headers['x-request-id']);
     const started = performance.now();
     const context = { request_id: correlation, method: request.method };
@@ -118,7 +121,16 @@ export function makeServer(store, {
       const { pathname } = url;
       const method = request.method;
 
-      if (method === 'GET' && demoFiles.has(pathname)) {
+      if (method === 'GET' && pathname === '/version') {
+        context.route = pathname;
+        return json(response, 200, { version, revision, mode: production ? 'production' : 'demo' });
+      }
+      if (production && method === 'GET' && pathname === '/') {
+        response.writeHead(302, { Location: '/console' });
+        return response.end();
+      }
+      if (method === 'GET' && demoFiles.has(pathname) &&
+          (!production || /\.(?:js|css|svg)$/.test(pathname))) {
         context.route = pathname;
         const { body, type } = demoFiles.get(pathname);
         response.writeHead(200, { 'Content-Type': type });
@@ -128,7 +140,9 @@ export function makeServer(store, {
         context.route = pathname;
         const [file, mime] = staticFiles.get(pathname);
         response.writeHead(200, { 'Content-Type': mime });
-        return response.end(readFileSync(new URL(`../web/${file}`, import.meta.url)));
+        const content = readFileSync(new URL(`../web/${file}`, import.meta.url));
+        return response.end(production && file === 'index.html'
+          ? content.toString().replaceAll('data-demo', 'data-demo hidden') : content);
       }
       if (method === 'GET' && pathname === '/health') {
         context.route = '/health';
@@ -244,6 +258,7 @@ export function makeServer(store, {
       if (method === 'POST' && pathname === '/api/demo') {
         context.route = pathname;
         requireRole(principal, 'operator');
+        if (production) throw new ApiError(403, 'Demo workloads are disabled in production.');
         await readJson(request);
         const jobs = [
           ['northstar', 90, 'wait', 0],
@@ -322,12 +337,16 @@ export function makeServer(store, {
 }
 
 export function startCoordinator({
+  production = false, revision = 'local', retentionDays = 0,
   recoveryDrills = false,
   host = '127.0.0.1', port = 4317, filename = resolve('data/fairslot.db'),
   key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store, log = createLogger('coordinator'),
 } = {}) {
   const localOnly = localHosts.includes(host);
-  if (!localOnly && !credentials) throw new Error('A FAIRSLOT_CREDENTIALS_FILE is required for a non-loopback bind.');
+  if (production && (!store || !credentials || !publicOrigin?.startsWith('https://') || recoveryDrills)) {
+    throw new Error('Production requires a configured database, scoped credentials, HTTPS origin and disabled drills.');
+  }
+  if (!localOnly && !credentials) throw new Error('Set FAIRSLOT_CREDENTIALS_FILE or FAIRSLOT_CREDENTIALS for a non-loopback bind.');
   if (credentials && key) throw new Error('Clear the legacy FAIRSLOT_KEY when enabling scoped credentials.');
   if (publicOrigin) {
     const url = new URL(publicOrigin);
@@ -339,7 +358,20 @@ export function startCoordinator({
     if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true });
     store = new Store(filename, { leaseMs, agingMs });
   }
-  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log, recoveryDrills });
+  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log, recoveryDrills, production, revision });
+  let pruning = false;
+  const cleanup = retentionDays && setInterval(async () => {
+    if (pruning) return;
+    pruning = true;
+    try {
+      const deleted = await store.prune(retentionDays);
+      if (deleted) log('info', 'retention_completed', { deleted });
+    } catch (error) {
+      log('error', 'retention_failed', errorFields(error));
+    } finally {
+      pruning = false;
+    }
+  }, 60000).unref();
   let sweeping = false;
   const sweeper = setInterval(async () => {
     if (sweeping) return;
@@ -355,6 +387,7 @@ export function startCoordinator({
   sweeper.unref();
   server.once('close', () => {
     clearInterval(sweeper);
+    clearInterval(cleanup);
     store.close().catch((error) => log('error', 'ledger_close_failed', errorFields(error)));
   });
   server.listen(port, host);
@@ -362,22 +395,14 @@ export function startCoordinator({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
-  const config = {
-    recoveryDrills: process.env.FAIRSLOT_RECOVERY_DRILLS === '1',
-    host: process.env.FAIRSLOT_HOST,
-    port: integer(Number(process.env.FAIRSLOT_PORT ?? 4317), 0, 65_535, 'FAIRSLOT_PORT'),
-    filename: process.env.FAIRSLOT_DB,
-    key: process.env.FAIRSLOT_KEY,
-    credentials: loadCredentials(process.env.FAIRSLOT_CREDENTIALS_FILE),
-    publicOrigin: process.env.FAIRSLOT_PUBLIC_ORIGIN,
-    handlers: await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE),
-    leaseMs: integer(Number(process.env.FAIRSLOT_LEASE_MS ?? 6_000), 900, 300_000, 'FAIRSLOT_LEASE_MS'),
-    agingMs: integer(Number(process.env.FAIRSLOT_AGING_MS ?? 30_000), 0, 3_600_000, 'FAIRSLOT_AGING_MS'),
-  };
-  const databaseUrl = readSecret('FAIRSLOT_DATABASE_URL');
+  const { databaseUrl, ...config } = coordinatorConfig();
+  config.handlers = await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE);
   if (databaseUrl) {
     const { openPostgresStore } = await import('./postgres.js');
-    config.store = await openPostgresStore(databaseUrl, config);
+    config.store = await openPostgresStore(databaseUrl, config).catch(error => {
+      createLogger('coordinator')('error', 'database_start_failed', errorFields(error));
+      throw new Error('PostgreSQL startup failed. Check connection, role and schema version.');
+    });
   }
   const server = startCoordinator(config);
   server.once('listening', () => {
@@ -385,5 +410,8 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     const host = family === 'IPv6' ? `[${address}]` : address;
     createLogger('coordinator', { level: 'info' })('info', 'coordinator_ready', { url: `http://${host}:${port}` });
   });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+    server.close();
+    setTimeout(() => process.exit(1), 15000).unref();
+  });
 }

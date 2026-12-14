@@ -1,11 +1,13 @@
 FROM node:22-bookworm-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && node -e "require('pg')"
 
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production FAIRSLOT_HOST=0.0.0.0
+ARG FAIRSLOT_BUILD_SHA=local
+LABEL org.opencontainers.image.revision=$FAIRSLOT_BUILD_SHA
+ENV FAIRSLOT_BUILD_SHA=$FAIRSLOT_BUILD_SHA NODE_ENV=production FAIRSLOT_HOST=0.0.0.0
 WORKDIR /app
 RUN mkdir -p /setup/state /setup/database /setup/coordinator /setup/monitor /setup/grafana \
       /setup/worker-1 /setup/worker-2 /setup/worker-3 /app/data \

@@ -4,7 +4,7 @@
 
 **A multi-tenant background job engine that keeps small queues moving when one tenant floods the worker pool.** FairSlot uses weighted scheduling, leases work to independent workers, and records why each job was dispatched.
 
-[Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Docker quick start](#run-with-docker-compose) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
+[Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Docker quick start](#run-with-docker-compose) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification) · [Production deployment](docs/PRODUCTION.md)
 
 | FIFO simulation | Live PostgreSQL benchmarks |
 | --- | --- |
@@ -100,7 +100,7 @@ npm run demo
 
 Open [the operator console](http://127.0.0.1:4317/console). Select **Run live workload** to submit 115 jobs across four tenants. The demo starts one coordinator and three independent worker processes. The sample includes transient and exhausted failures.
 
-The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. The [Pages workflow](.github/workflows/pages.yml) tests and publishes these files from `main`. The operator console and database stay on the coordinator.
+The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. [CI](.github/workflows/ci.yml) gates GitHub Pages deployment on the quality, database, browser and Docker checks, then verifies the published revision. The operator console and database stay on the coordinator.
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
 - **Metrics** charts live worker and scheduler activity. [Inspect the last minute or five minutes](#live-metrics) and pause on any sample.
@@ -113,7 +113,7 @@ For a quick walkthrough, open **Fairness Lab** to see how the first dispatches a
 
 ## Run two coordinators with PostgreSQL
 
-Use a dedicated PostgreSQL database with a role that can create tables in its schema. Install the optional database driver with `npm ci --include=optional`.
+Use a dedicated PostgreSQL database with a role that can create tables in its schema. Install the locked dependencies with `npm ci`.
 
 In the first PowerShell 7 terminal, provide a PostgreSQL connection URL and start the coordinator. The first startup applies the schema migrations. A second startup loads the same ledger.
 
@@ -133,6 +133,10 @@ npm run worker
 Open both consoles to inspect the same jobs. Submit work from either console, then stop one coordinator. The worker switches addresses after a connection or server failure and can renew or finish an active lease through the surviving coordinator. If a claim commits and its response is lost, the claim expires and the job follows its normal retry policy.
 
 PostgreSQL starts with its own ledger. Existing SQLite jobs and events stay in `data/fairslot.db`.
+
+## Production deployment
+
+The [production Compose template](compose.production.yml) runs a non-root coordinator and worker behind a host HTTPS proxy with external PostgreSQL and mounted secrets. Production starts without sample tenants, refuses demo workloads and requires scoped identities. The [release runbook](docs/PRODUCTION.md) covers image publication, smoke checks, optional history retention, backups and rollback.
 
 ## Secured operation
 
@@ -173,6 +177,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 
 | Endpoint | Behavior |
 | --- | --- |
+| `GET /version` | Public package version, build revision and runtime mode. |
 | `GET /health` | Public liveness probe. Returns 200 when the coordinator responds. |
 | `GET /ready` | Public readiness probe. Returns 200 when the scheduler state can be read, or 503 when unavailable. |
 | `POST /api/jobs` | Submit a job. A tenant key supplies its tenant ID automatically. Returns 201 for a new job, 200 for a matching idempotent submission, or 409 if the key was reused with a changed request. |
@@ -260,9 +265,17 @@ Coordinators and workers write JSON logs to standard output. Each request return
 ## Testing and verification
 
 ```sh
-npm test
+npm ci
+npm run lint
+npm run format:check
+npm audit --audit-level=high
+npm run test:coverage
 npm run test:integration
+npx playwright install chromium --only-shell
+npm run test:e2e
 ```
+
+[GitHub Actions](.github/workflows/ci.yml) saves LCOV results and enforces 85% line coverage for source modules exercised by the unit tests. The Chromium suite uses an in-memory coordinator and tests worker recovery, custom scheduling comparisons, the recorded metrics timeline and the operator replay audit trail. The container checks restore a PostgreSQL backup, interrupt the database, verify recovery and run the production template on an isolated network.
 
 The integration tests kill an active worker, verify that a replacement recovers the job, and reopen the coordinator to check the persisted outcome. The automated suite also covers role boundaries, malformed requests, quota enforcement, idempotency, competing claims, cancellation, replay, weighted service, and bounded retries under a failing workload. GitHub Actions runs the SQLite and PostgreSQL suites and a smaller version of the benchmark matrix.
 
@@ -301,7 +314,7 @@ With 101,000 simulated jobs on four worker slots, all tenants start in the first
 Set `FAIRSLOT_TEST_DATABASE_URL` as above and run the matrix.
 
 ```sh
-npm ci --include=optional
+npm ci
 npm run --silent benchmark:postgres -- --suite --jobs=120 --runs=3 --seed=42 > results.jsonl
 # Run just a worker-crash case or use the original 480-job comparison.
 npm run benchmark:postgres -- --suite --case=worker-crash --runs=1
@@ -337,7 +350,7 @@ The table reports medians from three runs per configuration on one Windows machi
 - **Shared scheduler lock.** PostgreSQL serializes scheduler writes so replicas agree on dispatch order and lease limits. That lock can limit throughput under contention.
 - **At-least-once delivery.** A worker crash can leave a job eligible for another attempt. Handlers with external side effects should deduplicate by job ID. Running cancellation is cooperative until the worker acknowledges it or the lease expires.
 - **Estimated service share.** The scheduler divides estimated cost by tenant weight. Job duration, eligibility, and concurrency caps affect the share of wall-clock worker time each tenant receives.
-- **Deployment evidence.** The recorded load runs used one machine. Multi-host load validation, automated retention, and a verified backup-and-restore runbook remain on the roadmap. [Roadmap and acceptance criteria](docs/PROJECT-PLAN.md#roadmap-and-acceptance-criteria)
+- **Deployment evidence.** The recorded load runs used one machine. CI verifies a small logical restore and database recovery. Multi-host load validation and recovery objectives measured on production-sized backups remain open. [Roadmap and acceptance criteria](docs/PROJECT-PLAN.md#roadmap-and-acceptance-criteria)
 
 ## Configuration
 
@@ -364,4 +377,4 @@ The table reports medians from three runs per configuration on one Windows machi
 | `FAIRSLOT_KEY` | Coordinator and worker | Optional legacy shared API bearer key for loopback mode. |
 | `FAIRSLOT_LOG_LEVEL` | Coordinator and worker | `info`. Also accepts `debug`, `warn`, `error`, and `silent`. The coordinator always emits its startup record. |
 
-Use SQLite for a single local coordinator and PostgreSQL for multiple coordinators. See the project plan for retention, adaptive capacity, and production load validation.
+Use SQLite for a single local coordinator and PostgreSQL for multiple coordinators. See the [operations guide](docs/PRODUCTION.md) for retention and the project plan for adaptive capacity and production load validation.

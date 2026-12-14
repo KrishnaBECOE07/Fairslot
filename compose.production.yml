@@ -1,0 +1,63 @@
+# Single-host deployment behind an HTTPS reverse proxy, with external PostgreSQL.
+name: fairslot-production
+
+x-runtime: &runtime
+  image: '${FAIRSLOT_IMAGE:?Set FAIRSLOT_IMAGE to a tested image digest}'
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+services:
+  coordinator:
+    <<: *runtime
+    stop_grace_period: 20s
+    environment:
+      FAIRSLOT_MODE: production
+      FAIRSLOT_PUBLIC_ORIGIN: '${FAIRSLOT_PUBLIC_ORIGIN:?Set the public HTTPS origin}'
+      FAIRSLOT_CREDENTIALS_FILE: /run/secrets/credentials
+      FAIRSLOT_DATABASE_URL_FILE: /run/secrets/database_url
+      FAIRSLOT_RETENTION_DAYS: '${FAIRSLOT_RETENTION_DAYS:-0}'
+    secrets: [credentials, database_url]
+    ports:
+      - '127.0.0.1:${FAIRSLOT_PORT:-4317}:4317'
+    healthcheck:
+      test: ['CMD', 'node', 'deploy/check.js']
+      interval: 5s
+      timeout: 5s
+      retries: 8
+      start_period: 10s
+
+  worker:
+    <<: *runtime
+    stop_grace_period: 75s
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    command: ['node', 'src/worker.js']
+    environment:
+      FAIRSLOT_MODE: production
+      FAIRSLOT_URL: http://coordinator:4317
+      FAIRSLOT_PRIVATE_NETWORK: '1'
+      FAIRSLOT_WORKER_ID: '${FAIRSLOT_WORKER_ID:?Set the worker credential ID}'
+      FAIRSLOT_SLOTS: '${FAIRSLOT_SLOTS:-1}'
+      FAIRSLOT_WORKER_KEY_FILE: /run/secrets/worker_key
+      FAIRSLOT_WORKER_HEALTH_FILE: /tmp/last-contact
+    secrets: [worker_key]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=1m,mode=1777
+    healthcheck:
+      test: ['CMD', 'node', 'deploy/check.js', 'worker']
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+secrets:
+  credentials:
+    file: '${FAIRSLOT_SECRET_DIR:-./secrets}/credentials.json'
+  database_url:
+    file: '${FAIRSLOT_SECRET_DIR:-./secrets}/database-url'
+  worker_key:
+    file: '${FAIRSLOT_SECRET_DIR:-./secrets}/worker-key'

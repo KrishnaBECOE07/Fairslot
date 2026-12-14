@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { productionMode } from '../src/config.js';
 
+if (productionMode(process.env)) throw new Error('The demo launcher is disabled in production.');
 const port = Number(process.env.FAIRSLOT_PORT ?? 4317);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) throw new Error('Set a valid FAIRSLOT_PORT.');
 const url = `http://127.0.0.1:${port}`;

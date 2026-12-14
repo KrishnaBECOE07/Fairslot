@@ -3,7 +3,6 @@ import { simulate, tenants } from '../../src/scenario.js';
 import { createSandbox, tickMs } from './sandbox.js';
 
 const el = id => document.getElementById(id);
-const count = n => n.toLocaleString('en-US');
 const seconds = ticks => (ticks * tickMs / 1000).toFixed(2) + ' s';
 const duration = ms => ms >= 60000 ? Math.floor(ms / 60000) + 'm ' + (ms % 60000) / 1000 + 's' : ms / 1000 + 's';
 

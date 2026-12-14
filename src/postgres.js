@@ -51,7 +51,7 @@ async function transact(pool, begin, work) {
   }
 }
 
-async function migrate(pool) {
+async function migrate(pool, { production, retentionDays }) {
   await transact(pool, 'BEGIN ISOLATION LEVEL READ COMMITTED', async (client) => {
     // Concurrent coordinator startups must agree which migrations have run.
     await client.query('SELECT pg_advisory_xact_lock(1179861836, 1)');
@@ -67,6 +67,12 @@ async function migrate(pool) {
       await client.query(readFileSync(file, 'utf8'));
       await client.query('INSERT INTO fairslot_migrations VALUES ($1)', [version]);
     }
+    if (retentionDays) {
+      // Avoid scanning old keyed jobs while holding the scheduler lock.
+      await client.query(`CREATE INDEX IF NOT EXISTS jobs_retention ON jobs(updated_at, seq)
+        WHERE status IN ('succeeded', 'cancelled') AND replay_of IS NULL AND idempotency_key IS NULL`);
+    }
+    if (production) return;
     for (const { id, name, weight, max_running } of tenants) {
       await client.query(`INSERT INTO tenants (id, name, weight, max_running) VALUES ($1, $2, $3, $4)
         ON CONFLICT (id) DO NOTHING`, [id, name, weight, max_running]);
@@ -77,7 +83,7 @@ async function migrate(pool) {
 export async function openPostgresStore(connectionString, { clock, ...options } = {}) {
   const { default: pg } = await import('pg').catch((error) => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    throw new Error('Install the PostgreSQL driver with npm ci --include=optional.', { cause: error });
+    throw new Error('Install the PostgreSQL driver with npm ci.', { cause: error });
   });
   const pool = new pg.Pool({
     connectionString,
@@ -97,7 +103,7 @@ export async function openPostgresStore(connectionString, { clock, ...options } 
   const log = options.log ?? createLogger('coordinator');
   pool.on('error', (error) => log('error', 'database_idle_connection_failed', errorFields(error)));
   try {
-    await migrate(pool);
+    await migrate(pool, options);
   } catch (error) {
     await pool.end();
     throw error;

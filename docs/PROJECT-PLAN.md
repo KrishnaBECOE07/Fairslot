@@ -71,7 +71,7 @@ The release should report estimated service fairness and real execution time sep
 ## Build order and release gates
 
 - **Storage and replicas.** SQLite and PostgreSQL share the ledger operations for submission, claim, renewal, completion, and sweeping. The PostgreSQL test starts two coordinators on the same ledger and stops one during active work. Measure contention under sustained load before considering partitioned scheduling.
-- **Operator controls.** Scoped credentials, tenant quotas, worker caps, cancellation, replay, metrics, and correlated logs are implemented. Extend tracing and define a retention policy for completed jobs and their audit events.
+- **Operator controls.** Scoped credentials, tenant quotas, worker caps, cancellation, replay, metrics, and correlated logs are implemented. Configurable retention covers independent terminal jobs. Extend tracing and plan archival of keyed and replayed jobs.
 - **Capacity feedback.** Start with per-handler duration estimates and a fixed worker limit. Introduce feedback in an observation mode first. Compare its recommendations with the fixed baseline, then allow bounded changes with a cooldown and a manual override.
 - **Release workload.** The local PostgreSQL matrix covers equal and unequal weights, mixed job costs, two worker-pool sizes, one and two coordinators, heavy tenant skew, and a worker crash during a backlog. Repeat on separate hosts and capture database resources and coordinator recovery under sustained load before establishing production limits.
 
@@ -85,7 +85,7 @@ Initial release targets are zero accepted stale completions, zero duplicate acti
 | Long jobs or inaccurate cost estimates skew runtime share | Show measured runtime alongside estimated cost and evaluate per-handler cost feedback. |
 | A hot scheduler lock limits replica throughput | Measure lock wait, transaction duration, and throughput before changing transaction granularity. |
 | Retries amplify a dependency outage | Maximum attempts, exponential backoff, admission limits, and retry metrics are in place. Evaluate jitter for multi-host operation. |
-| Retained results and audit events grow indefinitely | Add configurable retention and payload limits before production rollout. |
+| Keyed and replayed jobs outlive routine cleanup | Monitor storage growth and define archival windows that preserve deduplication and audit requirements. |
 
 ## Milestone 1 scope
 

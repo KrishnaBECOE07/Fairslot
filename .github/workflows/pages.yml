@@ -1,20 +1,7 @@
 name: Public demo
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/pages.yml'
-      - 'scripts/build-demo.js'
-      - 'src/public-site.js'
-      - 'src/policy.js'
-      - 'src/lab.js'
-      - 'test/lab.test.js'
-      - 'test/charts.test.js'
-      - 'src/scenario.js'
-      - 'test/public-demo.test.js'
-      - 'web/public/**'
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -35,11 +22,8 @@ jobs:
         with:
           node-version: 22.20.0
           package-manager-cache: false
-      - run: node --check web/public/main.js
-      - run: node --check web/public/lab.js && node --check web/public/lab-worker.js
-      - run: node --check web/public/charts.js && node --check web/public/replay.js
-      - run: npm test
       - run: npm run build:demo
+      - run: printf '%s' "$GITHUB_SHA" > dist/revision.txt
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -58,3 +42,21 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Check the deployed revision and public routes
+        env:
+          SITE: ${{ steps.deployment.outputs.page_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${SITE%/}"
+          for attempt in {1..30}; do
+            revision=$(curl -fsSL --max-time 8 "$base/revision.txt?rev=$GITHUB_SHA" || true)
+            if [[ "$revision" == "$GITHUB_SHA" ]]; then break; fi
+            sleep 5
+          done
+          test "$revision" = "$GITHUB_SHA"
+          for path in '' demo/ lab/ performance/ docs/ web/public/main.js web/public/lab-worker.js web/public/replay.js; do
+            curl -fsSL --max-time 10 --retry 3 "$base/$path?rev=$GITHUB_SHA" -o "$RUNNER_TEMP/page"
+            test -s "$RUNNER_TEMP/page"
+            if [[ "$path" != *.js ]]; then grep -q '<title>FairSlot' "$RUNNER_TEMP/page"; fi
+          done

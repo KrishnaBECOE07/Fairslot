@@ -5,13 +5,52 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Publish the tested image to GitHub Container Registry
+        type: boolean
+        required: true
+        default: false
+
+concurrency:
+  group: fairslot-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  quality:
+    name: Code quality and Chromium journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm audit --audit-level=high
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-traces
+          path: test-results/**/*.zip
+          retention-days: 5
+
   compose:
-    name: Docker Compose and monitoring
+    name: Docker, monitoring, outage and restore
+    env:
+      COMPOSE_PROJECT_NAME: fairslot-hardening-verify
+      FAIRSLOT_BUILD_SHA: ${{ github.sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,6 +65,22 @@ jobs:
         run: docker compose --profile monitoring up --build --wait --wait-timeout 150
       - name: Verify scoped access, retries, crash recovery and monitoring
         run: npm run test:compose -- --monitoring --recovery
+      - name: Restore into a new database and test a PostgreSQL outage
+        run: node scripts/verify-resilience.js
+      - name: Verify end-to-end processing after recovery
+        run: npm run test:compose
+      - name: Run the production deployment template with an isolated test database
+        run: node scripts/verify-production.js
+      - name: Save the exact image under test
+        if: github.ref == 'refs/heads/main' && inputs.publish_image
+        run: docker save "fairslot-local:$COMPOSE_PROJECT_NAME" -o "$RUNNER_TEMP/fairslot.tar"
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && inputs.publish_image
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/fairslot.tar
+          retention-days: 1
+          if-no-files-found: error
       - name: Report container status
         if: always()
         run: docker compose --profile monitoring ps -a
@@ -39,12 +94,20 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22.20.0
           package-manager-cache: false
-      - run: npm ci --omit=optional
-      - run: npm test
+      - run: npm ci --ignore-scripts
+      - run: npm run test:coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unit-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 14
       - run: npm run test:integration
 
   postgres:
@@ -67,11 +130,13 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22.20.0
           package-manager-cache: false
-      - run: npm ci --include=optional
+      - run: npm ci --ignore-scripts
       - name: Verify failover and run the benchmark smoke workload
         env:
           FAIRSLOT_TEST_DATABASE_URL: postgresql://fairslot:fairslot_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fairslot_test
@@ -79,3 +144,40 @@ jobs:
           npm run test:postgres
           npm run benchmark:postgres -- 60
           npm run benchmark:postgres -- --suite --jobs=12 --runs=1
+
+  pages:
+    needs: [quality, compose, sqlite, postgres]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+
+  publish:
+    name: Publish tested image
+    needs: [quality, compose, sqlite, postgres]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - name: Push the revision tag and record the immutable digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
+          docker load -i fairslot.tar
+          docker tag fairslot-local:fairslot-hardening-verify "$image"
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$image"
+          docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image" >> "$GITHUB_STEP_SUMMARY"

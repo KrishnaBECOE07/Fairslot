@@ -149,7 +149,7 @@ function renderJobs(jobs, filter) {
     return row(link, tenantLabel(job.tenant_id), job.kind, badge(jobStatus(job)), priorities[job.priority],
       `${job.attempts} / ${job.max_attempts}`, time.format(job.updated_at));
   });
-  if (!rows.length) rows.push(emptyRow(filter ? 'No jobs in this status.' : 'Run a live workload to see jobs here.', 7));
+  if (!rows.length) rows.push(emptyRow(filter ? 'No jobs in this status.' : 'Submitted jobs will appear here.', 7));
   byId('job-rows').replaceChildren(...rows);
   matchingButton?.focus({ preventScroll: true });
 }

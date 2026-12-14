@@ -21,6 +21,37 @@ async function engine(t, open) {
 
 function contract(name, open) {
   describe(name, () => {
+    test('retention preserves active work, keys, replay lineage and recent history', async (t) => {
+      const { store, submit, advance } = await engine(t, open);
+      async function finish(ok = true) {
+        const job = await store.claim('runner');
+        await store.finish(job.id, job.lease_token, ok ? { ok } : { ok, retryable: false, error: 'test' });
+      }
+      const completed = await submit();
+      await finish();
+      const cancelled = await submit();
+      await store.cancel(cancelled.id, 'operator');
+      const keyed = await submit({ idempotency_key: 'retained' });
+      await finish();
+      const failed = await submit();
+      await finish(false);
+      const replay = await store.replay(failed.id, 'operator');
+      await finish();
+      const queued = await submit();
+      advance(86_400_001);
+      const recent = await submit();
+      await store.cancel(recent.id, 'operator');
+      assert.throws(() => store.prune(0), RangeError);
+      assert.equal(await store.prune(1), 2);
+      assert.equal(await store.prune(1), 0);
+      for (const job of [completed, cancelled]) await assert.rejects(store.getJob(job.id), /not found/);
+      assert.equal((await store.getJob(queued.id)).status, 'queued');
+      assert.equal((await store.getJob(recent.id)).status, 'cancelled');
+      assert.equal((await submit({ idempotency_key: 'retained' })).id, keyed.id);
+      assert.equal((await store.replay(failed.id, 'operator')).job.id, replay.job.id);
+      assert.equal((await store.getJob(replay.job.id)).events.at(-1).event, 'succeeded');
+    });
+
     test('dispatch spreads a burst across eligible tenants and persists the decision', async (t) => {
       const { store, submit } = await engine(t, open);
       for (let n = 0; n < 10; n++) await submit();

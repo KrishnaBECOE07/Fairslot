@@ -1,9 +1,70 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { issueCredential } from '../src/auth.js';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchProcess, postgresFixture, startPostgresCoordinator } from './postgres-fixture.js';
 import { openPostgresStore } from '../src/postgres.js';
+
+test('production runs an unseeded, authenticated coordinator and drains a worker', { timeout: 25_000 }, async t => {
+  const { url, cleanups } = await postgresFixture(t);
+  const operator = issueCredential('operator', 'admin');
+  const worker = issueCredential('worker', 'runner', 1);
+  const origin = 'https://queue.example';
+  const socket = createServer().listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const port = String(socket.address().port);
+  socket.close();
+  await once(socket, 'close');
+  const { base } = await startPostgresCoordinator(url, cleanups, { env: {
+    FAIRSLOT_MODE: 'production', FAIRSLOT_PORT: undefined, PORT: port, FAIRSLOT_PUBLIC_ORIGIN: origin,
+    FAIRSLOT_DB: '', FAIRSLOT_RECOVERY_DRILLS: '0', FAIRSLOT_BUILD_SHA: 'abcd123', FAIRSLOT_RETENTION_DAYS: '30',
+    FAIRSLOT_CREDENTIALS: JSON.stringify([operator.credential, worker.credential]),
+  } });
+  assert.equal(base, 'http://127.0.0.1:' + port);
+  const api = (path, body) => fetch(base + path, {
+    headers: { Authorization: 'Bearer ' + operator.key, Origin: origin, 'Content-Type': 'application/json' },
+    ...(body && { method: 'POST', body: JSON.stringify(body) }),
+  });
+  const version = await (await fetch(base + '/version')).json();
+  assert.equal(version.mode, 'production');
+  assert.equal(version.revision, 'abcd123');
+  assert.equal((await fetch(base + '/ready')).status, 200);
+  assert.equal((await fetch(base + '/metrics')).status, 401);
+  assert.equal((await fetch(base + '/', { redirect: 'manual' })).headers.get('location'), '/console');
+  assert.match(await (await fetch(base + '/console')).text(), /data-demo hidden/);
+  assert.equal((await api('/demo/')).status, 404);
+  assert.deepEqual((await (await api('/api/dashboard')).json()).tenants, []);
+  for (const path of ['/api/demo', '/api/recovery']) assert.equal((await api(path, {})).status, 403);
+  assert.equal((await api('/api/tenants', { id: 'customer', name: 'Customer' })).status, 201);
+  const job = await api('/api/jobs', { tenant_id: 'customer', kind: 'wait', payload: { duration_ms: 1500 } });
+  assert.equal(job.status, 201);
+  const { id } = await job.json();
+  const runner = launchProcess('src/worker.js', {
+    FAIRSLOT_MODE: 'production', FAIRSLOT_URLS: base, FAIRSLOT_PRIVATE_NETWORK: '1',
+    FAIRSLOT_WORKER_ID: 'runner', FAIRSLOT_SLOTS: '1', FAIRSLOT_WORKER_KEY: worker.key,
+    FAIRSLOT_KEY: '', FAIRSLOT_WORKER_KEY_FILE: '', FAIRSLOT_LOG_LEVEL: 'error',
+  }, cleanups);
+  let draining = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const current = await (await api('/api/jobs/' + id)).json();
+    if (current.status === 'running' && !draining && process.platform !== 'win32') {
+      draining = runner.child.kill('SIGTERM');
+    }
+    if (current.status === 'succeeded') {
+      assert.equal(current.attempts, 1);
+      if (process.platform !== 'win32') {
+        assert.ok(draining);
+        assert.deepEqual(await runner.exit, [0, null]);
+      }
+      return;
+    }
+    await sleep(100);
+  }
+  assert.fail('Production worker did not complete its job');
+});
 
 test('PostgreSQL coordinators share claims and a worker survives the loss of its coordinator', { timeout: 25_000 }, async (t) => {
   const { url, cleanups } = await postgresFixture(t);

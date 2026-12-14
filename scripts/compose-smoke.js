@@ -37,6 +37,9 @@ async function json(url, authorization) {
 }
 
 assert.equal((await json(base + '/ready')).status, 'ready');
+const version = await json(base + '/version');
+assert.equal(version.mode, 'demo');
+if (process.env.FAIRSLOT_BUILD_SHA) assert.equal(version.revision, process.env.FAIRSLOT_BUILD_SHA);
 assert.equal((await request(base + '/console')).status, 200);
 for (const path of ['/api/dashboard', '/api/recovery', '/api/metrics', '/metrics']) {
   assert.equal((await request(base + path)).status, 401);

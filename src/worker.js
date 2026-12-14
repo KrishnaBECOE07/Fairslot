@@ -3,23 +3,17 @@ import { writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { executeJob, loadHandlers } from './handlers.js';
-import { readSecret } from './auth.js';
+import { workerConfig } from './config.js';
 import { createLogger, errorFields } from './logging.js';
 import { identifier, integer } from './validation.js';
 
-const coordinators = (process.env.FAIRSLOT_URLS ?? process.env.FAIRSLOT_URL ?? 'http://127.0.0.1:4317')
-  .split(',').map((url) => {
-    const coordinator = new URL(url.trim());
-    if (!['http:', 'https:'].includes(coordinator.protocol)) throw new Error('Coordinator URLs must use HTTP or HTTPS.');
-    return coordinator;
-  });
+const { coordinators, production, key, drainMs } = workerConfig();
 let coordinatorIndex = 0;
 let workerApi = '/api/worker/v1';
 const worker = identifier(process.env.FAIRSLOT_WORKER_ID ??
   `${hostname().replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 20) || 'worker'}-${randomUUID().slice(0, 8)}`, 'worker ID');
 const slots = integer(Number(process.env.FAIRSLOT_SLOTS ?? 1), 1, 64, 'worker slots');
 const headers = { 'Content-Type': 'application/json' };
-const key = readSecret('FAIRSLOT_WORKER_KEY') ?? process.env.FAIRSLOT_KEY;
 if (key) headers.Authorization = `Bearer ${key}`;
 const handlers = await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE);
 const log = createLogger('worker');
@@ -37,13 +31,21 @@ function recordContact() {
   }
 }
 const shutdown = new AbortController();
-for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
+function drain() {
+  if (shutdown.signal.aborted) return;
+  shutdown.abort();
+  setTimeout(() => {
+    log('error', 'worker_drain_timeout', { worker_id: worker, drain_ms: drainMs });
+    process.exit(1);
+  }, drainMs).unref();
+}
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, drain);
 
 async function post(path, body, timeout = 3_000, requestId = randomUUID()) {
   const index = coordinatorIndex;
   try {
     const response = await fetch(new URL(`${workerApi}${path}`, coordinators[index]), {
-      method: 'POST', headers: { ...headers, 'X-Request-Id': requestId }, body: JSON.stringify(body),
+      method: 'POST', redirect: 'error', headers: { ...headers, 'X-Request-Id': requestId }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeout),
     });
     if (response.ok) recordContact();
@@ -126,9 +128,12 @@ async function work() {
       }
     } catch (error) {
       if (delay === 200 || error.status === 401) log('warn', 'claim_failed', { request_id: requestId, worker_id: worker, ...errorFields(error) });
-      if (error.status === 401) {
+      if (error.status === 409 && workerApi === '/api/worker/v1') {
+        // A restored database may predate our registration.
+        if (!await register()) return;
+      } else if ([401, 403].includes(error.status)) {
         process.exitCode = 1;
-        shutdown.abort();
+        drain();
         return;
       }
     }
@@ -146,13 +151,14 @@ async function register() {
       await post('/register', { worker_id: worker, slots }, 3_000, requestId);
       return true;
     } catch (error) {
-      if (error.status === 404) {
+      if (!production && error.status === 404) {
         workerApi = '/api/worker';
         return true;
       }
       log('warn', 'registration_failed', { request_id: requestId, worker_id: worker, ...errorFields(error) });
       if (error.status >= 400 && error.status < 500) {
         process.exitCode = 1;
+        drain();
         return false;
       }
       await sleep(800, undefined, { signal: shutdown.signal }).catch((error) => {

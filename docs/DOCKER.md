@@ -71,7 +71,7 @@ With Node.js 22.20+ on the host, use the same smoke test as CI. No host package 
 npm run test:compose
 # With the optional dashboard running
 npm run test:compose -- --monitoring
-# Full CI check with monitoring and an extra crash drill on an idle stack
+# Smoke check with monitoring and an extra crash drill on an idle stack
 npm run test:compose -- --monitoring --recovery
 ```
 
@@ -91,4 +91,4 @@ The monitoring check runs every provisioned panel query through Grafana’s Prom
 
 Use `docker compose --profile monitoring down` to stop everything while keeping data. Avoid `down --volumes` unless you intend to erase the entire local stack. Keep the credential and database volumes together. Removing only the credentials can strand the existing database. The host SQLite file under `data/` is independent.
 
-This setup is for local development and demonstrations. The services use loopback host bindings and local HTTP. For an internet deployment, provide managed secrets, TLS, restricted monitoring access, database backups and a tested restore procedure. Anyone with access to the Docker daemon can read local volumes.
+This setup explicitly selects demo mode for local development. The [production template and runbook](PRODUCTION.md) use a separate Compose project with external PostgreSQL and mounted secrets. The services use loopback host bindings and local HTTP. For an internet deployment, provide managed secrets, TLS, restricted monitoring access, database backups and a tested restore procedure. Anyone with access to the Docker daemon can read local volumes.

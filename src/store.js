@@ -414,6 +414,24 @@ export class Ledger {
     if (expired) await this.database.transaction(async (db) => this.recover(db, await db.now()));
   }
 
+  // Only independent terminal jobs are eligible. Preserve replay history,
+  // unresolved dead letters, and keys needed to deduplicate submissions.
+  prune(days) {
+    if (!Number.isInteger(days) || days < 1 || days > 3650) throw new RangeError('Invalid retention period.');
+    return this.database.transaction(async db => {
+      const cutoff = await db.now() - days * 86400000;
+      const rows = await db.all(`SELECT id FROM jobs
+        WHERE status IN ('succeeded', 'cancelled') AND updated_at < ?
+          AND replay_of IS NULL AND idempotency_key IS NULL
+        ORDER BY updated_at, seq LIMIT 100`, cutoff);
+      if (!rows.length) return 0;
+      const ids = rows.map(row => row.id);
+      const placeholders = ids.map(() => '?').join(', ');
+      await db.run(`DELETE FROM job_events WHERE job_id IN (${placeholders})`, ...ids);
+      return db.run(`DELETE FROM jobs WHERE id IN (${placeholders})`, ...ids);
+    });
+  }
+
   metrics() {
     return this.database.transaction(async (db) => {
       const now = await db.now();
