@@ -1,3 +1,5 @@
+import { recoveryView } from './recovery.js';
+
 const byId = (id) => document.getElementById(id);
 const numbers = new Intl.NumberFormat();
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -42,6 +44,7 @@ async function request(path, options) {
 
 function lockConsole(message = '') {
   operatorKey = '';
+  recovery.close();
   ++dashboardRequest;
   ++detailRequest;
   byId('console').hidden = true;
@@ -180,6 +183,9 @@ function announce(message) {
 }
 
 function describeEvent({ event, details }) {
+  if (event === 'worker_exited') return details.crashed
+    ? `${details.worker_id} exited during the test job. Its lease must expire before retry.`
+    : 'The probe ended unexpectedly. The planned crash could not be verified.';
   if (event === 'claimed') {
     const rule = details.rule === 'aging' ? 'Aging selected the oldest eligible job.' :
       `${priorities[details.priority]} priority within the tenant.`;
@@ -211,6 +217,10 @@ function detailsControls(job) {
     actions.append(button);
   };
   const follow = (label, id) => add(`${label} ${id.slice(0, 8)}`, () => void inspectJob(id));
+  add('View timeline', () => {
+    byId('job-detail').close();
+    location.hash = 'recovery/' + job.id;
+  });
   if (job.replay_of) follow('Original job', job.replay_of);
   const replay = job.events.find(({ event }) => event === 'replayed');
   if (replay) follow('Replay job', replay.details.replay_job_id);
@@ -268,6 +278,7 @@ async function inspectJob(id) {
       submitted: 'Submitted', claimed: 'Dispatch decision', succeeded: 'Succeeded',
       retry_scheduled: 'Retry scheduled', dead_lettered: 'Moved to dead letter',
       cancellation_requested: 'Cancellation requested', cancelled: 'Cancelled', replayed: 'Replay created',
+      worker_exited: 'Probe stopped',
     };
     for (const entry of job.events) {
       const event = element('li');
@@ -334,15 +345,22 @@ async function runLab() {
   }
 }
 
+const recovery = recoveryView({ request, inspectJob, lockConsole, connection, duration, describeEvent });
+
 function navigate() {
   if (byId('console').hidden) return;
-  const lab = location.hash === '#lab';
-  byId('overview').hidden = lab;
-  byId('lab').hidden = !lab;
-  byId(lab ? 'nav-lab' : 'nav-overview').setAttribute('aria-current', 'page');
-  byId(lab ? 'nav-overview' : 'nav-lab').removeAttribute('aria-current');
-  if (lab && !labLoaded) void runLab();
-  if (!lab) void refreshDashboard();
+  const trace = location.hash.match(/^#recovery(?:\/([a-zA-Z0-9-]{1,64}))?$/);
+  const page = trace ? 'recovery' : location.hash === '#lab' ? 'lab' : 'overview';
+  ++dashboardRequest;
+  recovery.close();
+  for (const name of ['overview', 'lab', 'recovery']) {
+    byId(name).hidden = page !== name;
+    if (name === page) byId('nav-' + name).setAttribute('aria-current', 'page');
+    else byId('nav-' + name).removeAttribute('aria-current');
+  }
+  if (trace) recovery.open(trace[1]);
+  if (page === 'lab' && !labLoaded) void runLab();
+  if (page === 'overview') void refreshDashboard();
 }
 
 byId('access-form').addEventListener('submit', async (event) => {
@@ -401,4 +419,4 @@ setInterval(() => {
   if (!document.hidden && !byId('overview').hidden) void refreshDashboard();
 }, 1_500);
 navigate();
-if (byId('overview').hidden) void refreshDashboard();
+if (!byId('lab').hidden) void refreshDashboard();

@@ -25,7 +25,8 @@ function launch(file, options) {
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop());
-launch('src/server.js', { FAIRSLOT_HOST: '127.0.0.1', FAIRSLOT_PORT: String(port) });
+launch('src/server.js', { FAIRSLOT_HOST: '127.0.0.1', FAIRSLOT_PORT: String(port),
+  FAIRSLOT_RECOVERY_DRILLS: process.env.FAIRSLOT_RECOVERY_DRILLS ?? '1' });
 
 let ready = false;
 for (let attempt = 0; attempt < 50 && !closing; attempt++) {

@@ -80,6 +80,7 @@ services:
     environment:
       FAIRSLOT_DATABASE_URL_FILE: /run/coordinator/url
       FAIRSLOT_CREDENTIALS_FILE: /run/coordinator/credentials.json
+      FAIRSLOT_RECOVERY_DRILLS: "${FAIRSLOT_RECOVERY_DRILLS:-1}"
     volumes:
       - coordinator-config:/run/coordinator:ro
     ports:

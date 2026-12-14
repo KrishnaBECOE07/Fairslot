@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { recordJobMetrics } from './metrics.js';
 import { chargeService, selectTenant } from './policy.js';
 import { SQLite } from './sqlite.js';
-import { ApiError, quotaDefaults } from './validation.js';
+import { ApiError, normalizeJob, quotaDefaults } from './validation.js';
 
 const quotaColumns = Object.keys(quotaDefaults).join(', ');
 export const jobStatuses = ['queued', 'running', 'succeeded', 'dead_letter', 'cancelled'];
@@ -97,18 +97,22 @@ export class Ledger {
     return db.one('SELECT * FROM jobs WHERE id = ?', id);
   }
 
-  getJob(id, tenantId) {
+  getJob(id, tenantId, { timeline = false } = {}) {
     return this.database.transaction(async (db) => {
       const row = tenantId === undefined ? await this.jobRow(db, id) :
         await db.one('SELECT * FROM jobs WHERE id = ? AND tenant_id = ?', id, tenantId);
       if (!row) throw new ApiError(404, 'Job not found.');
-      const job = publicJob(row);
       const events = await db.all('SELECT at, event, details FROM job_events WHERE job_id = ? ORDER BY seq', id);
+      const job = timeline ? {
+        id, at: await db.now(), tenant_id: row.tenant_id, status: row.status,
+        attempts: row.attempts, max_attempts: row.max_attempts, lease_until: row.lease_until,
+        available_at: row.available_at, lease_ms: this.leaseMs, worker_id: row.worker_id,
+      } : publicJob(row);
       return { ...job, events: events.map((row) => ({ ...row, details: JSON.parse(row.details) })) };
     }, { readOnly: true });
   }
 
-  async insert(db, input, now, { replayOf = null, actor } = {}) {
+  async insert(db, input, now, { replayOf = null, actor, drill = false } = {}) {
     const { tenant_id, kind, payload, priority, cost, max_attempts, delay_ms, idempotency_key, request_hash } = input;
     if (idempotency_key !== null) {
       const existing = await db.one('SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ?',
@@ -132,7 +136,9 @@ export class Ledger {
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING *
     `, id, tenant_id, kind, payload, priority, cost, max_attempts, now, available, now, idempotency_key, request_hash, replayOf);
-    await this.event(db, id, now, 'submitted', { available_at: available, ...(replayOf && { replay_of: replayOf, actor }) });
+    await this.event(db, id, now, 'submitted', {
+      available_at: available, ...(replayOf && { replay_of: replayOf, actor }), ...(drill && { drill, actor }),
+    });
     return { created: true, job: publicJob(job) };
   }
 
@@ -177,13 +183,63 @@ export class Ledger {
     `, worker, now);
   }
 
-  claim(worker, { requireRegistration = false, maxSlots = 64 } = {}) {
+  recoveryHistory() {
+    return this.database.transaction(async db => {
+      // Bound work even on ledgers with millions of successful jobs.
+      const recent = await db.all(`
+        SELECT e.job_id, e.at, e.event, e.details, j.status FROM
+          (SELECT seq, job_id, at, event, details FROM job_events ORDER BY seq DESC LIMIT 1000) e
+        JOIN jobs j ON j.id = e.job_id
+        WHERE e.event IN ('submitted', 'worker_exited', 'retry_scheduled', 'dead_lettered', 'cancelled')
+        ORDER BY e.seq DESC
+      `);
+      const incidents = new Map();
+      for (const entry of recent) {
+        const details = JSON.parse(entry.details);
+        if (!details.drill && details.reason !== 'lease_expired' && entry.event !== 'worker_exited') continue;
+        const item = incidents.get(entry.job_id) ?? { id: entry.job_id, at: entry.at, status: entry.status, drill: false };
+        if (details.drill || entry.event === 'worker_exited') item.drill = true;
+        incidents.set(item.id, item);
+      }
+      return [...incidents.values()].slice(0, 12);
+    }, { readOnly: true });
+  }
+
+  startDrill(actor) {
+    const input = normalizeJob({ tenant_id: 'orbit', kind: 'wait', max_attempts: 2, payload: { duration_ms: 2500 } });
+    return this.claim('probe-' + randomUUID().slice(0, 8), { drill: { actor, input } });
+  }
+
+  recordDrillExit(job, crashed) {
+    return this.database.transaction(async db => {
+      const current = await this.jobRow(db, job.id);
+      if (current?.lease_token !== job.lease_token) return;
+      await this.event(db, job.id, await db.now(), 'worker_exited', {
+        worker_id: job.worker_id, attempt: 1, lease_until: current.lease_until, crashed,
+      });
+    });
+  }
+
+  claim(worker, { requireRegistration = false, maxSlots = 64, drill } = {}) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
       await this.recover(db, now);
       const registration = await db.one('SELECT slots FROM workers WHERE id = ?', worker);
       if (requireRegistration && registration?.slots == null) throw new ApiError(409, 'Register worker slots before claiming jobs.');
-      await this.seen(db, worker, now);
+      let probeId;
+      if (drill) {
+        // Admission and first claim share the scheduler lock. Never lend the probe a user's job.
+        if (await db.one("SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1")) {
+          throw new ApiError(409, 'Wait for the queue to drain before starting a recovery drill.');
+        }
+        if (!await db.one('SELECT 1 FROM workers WHERE slots > 0 AND last_seen >= ? LIMIT 1', now - 10_000)) {
+          throw new ApiError(409, 'Start a regular worker to recover the test job.');
+        }
+        const { job } = await this.insert(db, drill.input, now, { drill: true, actor: drill.actor });
+        probeId = job.id;
+      } else {
+        await this.seen(db, worker, now);
+      }
       const workerSlots = registration?.slots == null ? null : Math.min(registration.slots, maxSlots);
       const workerRunning = workerSlots === null ? null : await this.runningForWorker(db, worker);
       if (workerSlots !== null && workerRunning >= workerSlots) return null;
@@ -196,6 +252,7 @@ export class Ledger {
         )
       `, now)).filter((tenant) => tenant.running < tenant.max_running);
       const winner = selectTenant(candidates, state.floor);
+      if (!winner && drill) throw new ApiError(409, 'The recovery drill could not obtain a lease.');
       if (!winner) return null;
 
       const { tenant, service } = winner;
@@ -209,6 +266,7 @@ export class Ledger {
       `;
       const job = aged ?? await db.one(byPriority, tenant.id, 2, now) ??
         await db.one(byPriority, tenant.id, 1, now) ?? await db.one(byPriority, tenant.id, 0, now);
+      if (drill && job.id !== probeId) throw new Error('Unexpected drill dispatch.');
       const charged = chargeService(service, job.cost, tenant.weight);
       const token = randomUUID();
       const dispatch = state.dispatches + 1;
@@ -221,7 +279,7 @@ export class Ledger {
         RETURNING *
       `, now, now, worker, token, now + this.leaseMs, job.id);
       await this.event(db, job.id, now, 'claimed', {
-        worker_id: worker, attempt: job.attempts + 1, dispatch,
+        worker_id: worker, attempt: job.attempts + 1, dispatch, lease_until: now + this.leaseMs,
         eligible_tenants: candidates.length, service_before: service, service_after: charged,
         weight: tenant.weight, cost: job.cost, priority: job.priority,
         running: tenant.running + 1, max_running: tenant.max_running,
@@ -334,9 +392,9 @@ export class Ledger {
     `, now);
     for (const job of expired) {
       if (job.cancel_requested_at !== null) {
-        await this.markCancelled(db, job, now, { reason: 'lease_expired', worker_id: job.worker_id });
+        await this.markCancelled(db, job, now, { reason: 'lease_expired', worker_id: job.worker_id, lease_until: job.lease_until });
       } else {
-        await this.fail(db, job, now, 'Worker lease expired', true, 'lease_expired');
+        await this.fail(db, job, now, 'Worker lease expired', true, 'lease_expired', { lease_until: job.lease_until });
       }
     }
   }

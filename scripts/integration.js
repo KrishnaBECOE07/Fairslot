@@ -95,6 +95,12 @@ test('a replacement HTTP worker recovers a crashed attempt and its result surviv
   await listen();
   const restored = await http(`/api/jobs/${submitted.id}`);
   assert.deepEqual(restored, finished);
+  const history = await http('/api/recovery');
+  assert.equal(history.incidents[0].id, submitted.id);
+  assert.equal(history.incidents[0].drill, false);
+  const trace = await http(`/api/recovery/${submitted.id}`);
+  assert.deepEqual(trace.events, finished.events);
+  assert.ok(trace.events[2].details.lease_until <= trace.events[2].at);
 });
 
 test('a scoped worker runs an extension and acknowledges cancellation of an active job', { timeout: 14_000 }, async (t) => {

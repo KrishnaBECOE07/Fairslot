@@ -1,6 +1,9 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadCredentials, makeAuthenticator, readSecret, requireRole } from './auth.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
 import { createLogger, errorFields, requestId } from './logging.js';
@@ -15,6 +18,7 @@ const staticFiles = new Map([
   ['/console', ['index.html', 'text/html; charset=utf-8']],
   ['/console/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/recovery.js', ['recovery.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
 const localHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
@@ -54,7 +58,24 @@ function workerIdentity(principal, supplied) {
   return identifier(supplied, 'worker_id');
 }
 
+async function runProbe(store, job, log) {
+  let crashed = false;
+  try {
+    const file = fileURLToPath(new URL('./probe-worker.js', import.meta.url));
+    const delay = Math.min(1200, Math.floor(job.lease_ms / 3));
+    const child = spawn(process.execPath, [file, job.id, String(job.payload.duration_ms), String(delay)], {
+      env: {}, stdio: 'ignore', windowsHide: true, timeout: 5000,
+    });
+    const [code] = await once(child, 'exit');
+    crashed = code === 70;
+  } catch (error) {
+    log('error', 'probe_start_failed', { job_id: job.id, ...errorFields(error) });
+  }
+  await store.recordDrillExit(job, crashed);
+}
+
 export function makeServer(store, {
+  recoveryDrills = false,
   key = '', credentials, localOnly = true, publicOrigin, handlers = defaultHandlers, log = createLogger('coordinator'),
 } = {}) {
   const authenticate = makeAuthenticator(credentials, key);
@@ -124,6 +145,28 @@ export function makeServer(store, {
         const filter = url.searchParams.get('status');
         if (filter !== null && !jobStatuses.includes(filter)) throw new ApiError(400, 'Unknown status filter.');
         return json(response, 200, await store.dashboard(filter));
+      }
+      if (method === 'GET' && pathname === '/api/recovery') {
+        context.route = pathname;
+        requireRole(principal, 'operator');
+        return json(response, 200, { enabled: recoveryDrills, incidents: await store.recoveryHistory() });
+      }
+      const timeline = pathname.match(/^\/api\/recovery\/([a-zA-Z0-9-]+)$/);
+      if (method === 'GET' && timeline) {
+        context.route = '/api/recovery/:id';
+        requireRole(principal, 'operator');
+        return json(response, 200, await store.getJob(timeline[1], undefined, { timeline: true }));
+      }
+      if (method === 'POST' && pathname === '/api/recovery') {
+        context.route = pathname;
+        requireRole(principal, 'operator');
+        if (!recoveryDrills) throw new ApiError(403, 'Recovery drills are disabled.');
+        if (Object.keys(await readJson(request)).length) throw new ApiError(400, 'Drills use a fixed test job.');
+        const job = await store.startDrill(principal.id);
+        context.job_id = job.id;
+        void runProbe(store, job, log).catch(error =>
+          log('error', 'probe_audit_failed', { job_id: job.id, ...errorFields(error) }));
+        return json(response, 201, { id: job.id });
       }
       if (method === 'GET' && pathname === '/api/lab') {
         context.route = pathname;
@@ -262,6 +305,7 @@ export function makeServer(store, {
 }
 
 export function startCoordinator({
+  recoveryDrills = false,
   host = '127.0.0.1', port = 4317, filename = resolve('data/fairslot.db'),
   key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store, log = createLogger('coordinator'),
 } = {}) {
@@ -278,7 +322,7 @@ export function startCoordinator({
     if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true });
     store = new Store(filename, { leaseMs, agingMs });
   }
-  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log });
+  const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log, recoveryDrills });
   let sweeping = false;
   const sweeper = setInterval(async () => {
     if (sweeping) return;
@@ -302,6 +346,7 @@ export function startCoordinator({
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const config = {
+    recoveryDrills: process.env.FAIRSLOT_RECOVERY_DRILLS === '1',
     host: process.env.FAIRSLOT_HOST,
     port: integer(Number(process.env.FAIRSLOT_PORT ?? 4317), 0, 65_535, 'FAIRSLOT_PORT'),
     filename: process.env.FAIRSLOT_DB,

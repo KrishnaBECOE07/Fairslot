@@ -24,8 +24,8 @@ jobs:
           package-manager-cache: false
       - name: Build the stack and wait for all services
         run: docker compose --profile monitoring up --build --wait --wait-timeout 150
-      - name: Verify scoped access, worker retries and monitoring
-        run: npm run test:compose -- --monitoring
+      - name: Verify scoped access, retries, crash recovery and monitoring
+        run: npm run test:compose -- --monitoring --recovery
       - name: Report container status
         if: always()
         run: docker compose --profile monitoring ps -a

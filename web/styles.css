@@ -129,6 +129,77 @@ footer { display: flex; justify-content: space-between; gap: 12px; padding-block
 .legend .tenant-name { font-weight: 400; }
 .lab-results { margin: 18px 0 32px; }
 .improved { color: var(--mint); }
+.overview-actions, .recovery-toolbar, .recovery-toolbar label { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.overview-actions a { background: var(--surface-raised); }
+.recovery-toolbar { justify-content: space-between; margin-bottom: 16px; color: var(--muted); font-size: 13px; }
+.recovery-toolbar label { min-width: 0; }
+.recovery-toolbar select { min-width: 0; max-width: 100%; }
+#recovery-message { color: var(--amber); font-size: 14px; }
+#recovery-message:empty { display: none; }
+#recovery { padding-bottom: 45px; }
+.recovery-empty { padding: 40px 20px; text-align: center; }
+.recovery-empty p { color: var(--muted); font-size: 14px; }
+.recovery-empty ol { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 26px 0 0; padding: 0; font: 13px var(--mono); }
+.recovery-empty li:not(:last-child)::after { content: "→"; color: var(--amber); padding-left: 12px; }
+#trace-state[data-state="running"], #trace-state[data-state="queued"] { color: var(--amber); border-color: #675038; background: #f7ba7111; }
+#trace-state[data-state="dead_letter"], #trace-state[data-state="cancelled"] { color: var(--red); border-color: #754544; background: #f38e8711; }
+.handoff-flow { border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1.2fr 1fr; padding: 22px 16px; }
+.handoff-flow > div { display: grid; justify-items: center; align-content: center; gap: 6px; text-align: center; min-width: 0; }
+.handoff-flow span, .handoff-flow small { font-size: 12px; color: var(--muted); }
+.handoff-flow strong { font: 600 clamp(16px,1.55vw,21px) var(--mono); overflow-wrap: anywhere; max-width: 100%; }
+.handoff-center { position: relative; padding: 0 20px; }
+.handoff-center::before, .handoff-center::after { content: "→"; color: var(--faint); position: absolute; top: 50%; transform: translateY(-50%); font-size: 23px; }
+.handoff-center::before { left: 0; }
+.handoff-center::after { right: 0; }
+#recovery-progress { width: min(100%, 210px); --tenant: var(--amber); height: 5px; }
+#recovery-time { font-size: clamp(22px,2.2vw,29px); letter-spacing: -.06em; color: var(--amber); }
+.handoff:has([data-state="succeeded"]) #recovery-time { color: var(--mint); }
+.timeline { margin-top: 18px; }
+.timeline .panel-head { align-items: center; flex-wrap: wrap; }
+.timeline .button, .recovery-toolbar .button { min-height: 35px; padding: 6px 12px; }
+.timeline .button:disabled, #drill:disabled { cursor: default; opacity: .48; }
+.timeline-grid { display: grid; align-items: start; grid-template-columns: 1.2fr 1fr; border-top: 1px solid var(--line); }
+#trace-events { margin: 0; padding: 12px; list-style: none; min-width: 0; }
+#trace-events button { --dot: var(--blue); display: grid; position: relative; width: 100%; grid-template-columns: 16px 1fr 1fr auto; align-items: center; min-height: 44px; gap: 10px; background: transparent; text-align: left; border: 1px solid transparent; color: var(--ink); border-radius: 6px; font-size: 13px; padding: 9px 12px; }
+#trace-events button::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--dot); margin-left: 2px; }
+#trace-events li:not(:last-child) button::after { content: ""; width: 1px; height: calc(100% - 9px); position: absolute; left: 18px; top: calc(50% + 6px); background: #435159; }
+#trace-events button:is([data-event="worker_exited"], [data-event="dead_lettered"]) { --dot: var(--red); }
+#trace-events button:is([data-event="lease_expired"], [data-event="retry_scheduled"]) { --dot: var(--amber); }
+#trace-events button[data-event="succeeded"] { --dot: var(--mint); }
+#trace-events button:hover { background: var(--surface-raised); }
+#trace-events button[aria-pressed="true"] { border-color: #665137; background: #f7ba710c; }
+#trace-events button span { overflow-wrap: anywhere; }
+#trace-events button span:first-child { font-weight: 620; }
+#trace-events button span:not(:first-child) { font: 12px var(--mono); color: var(--muted); }
+.event-card { border: 1px solid var(--line); background: var(--background); border-radius: 9px; margin: 16px; padding: 21px; min-width: 0; position: sticky; top: 16px; }
+.event-card h3 { font-size: 22px; margin-bottom: 8px; }
+#step-detail { font-size: 14px; color: var(--muted); min-height: 64px; overflow-wrap: anywhere; }
+.event-card dl { display: grid; grid-template-columns: 1fr auto; gap: 6px; font-size: 12px; color: var(--muted); }
+.event-card dd { margin: 0; font-family: var(--mono); color: var(--ink); text-align: right; }
+.scrubber { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--line); padding-top: 13px; }
+#seek-trace { width: 100%; min-width: 0; padding: 0; accent-color: var(--amber); cursor: pointer; }
+@media (max-width: 880px) {
+  .header-inner { gap: 22px; }
+  .page-head { flex-wrap: wrap; }
+  .timeline-grid { grid-template-columns: 1fr; }
+  .event-card { position: static; margin-top: 0; }
+  #trace-events { max-height: 350px; overflow-y: auto; }
+}
+@media (max-width: 710px) {
+  .header-inner { flex-wrap: wrap; gap: 6px 12px; padding-top: 10px; }
+  .header-inner nav { order: 1; flex-basis: 100%; min-height: 38px; }
+  .handoff-flow { grid-template-columns: 1fr 1fr; padding: 16px 10px; gap: 16px 8px; }
+  .handoff-center { order: 1; grid-column: span 2; border-top: 1px solid var(--line); padding: 14px 0 0; }
+  .handoff-center::before, .handoff-center::after { content: none; }
+  #trace-events { padding: 8px; max-height: 470px; }
+  #trace-events button { grid-template-columns: 12px 1fr auto; gap: 3px 8px; }
+  #trace-events button::before, #trace-events button span:last-child { grid-row: span 2; }
+  #trace-events button span:nth-child(2) { grid-row: 2; grid-column: 2; }
+  .event-card { padding: 14px; margin: 0 10px 10px; }
+  .handoff .panel-head { flex-wrap: wrap; }
+  .overview-actions { gap: 6px; }
+  .overview-actions .button { padding-inline: 9px; font-size: 12px; }
+}
 .inline-status { color: var(--muted); margin: 12px 0; }
 .access-panel { max-width: 520px; margin: 64px auto; padding: clamp(18px, 4vw, 28px); }
 .access-panel h1 { font-size: clamp(25px, 4vw, 38px); margin-bottom: 20px; }

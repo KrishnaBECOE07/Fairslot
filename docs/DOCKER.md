@@ -43,6 +43,7 @@ Defaults work without an environment file. Copy [.env.example](../.env.example) 
 | `PROMETHEUS_PORT` | 9090 | Local Prometheus interface |
 | `GRAFANA_PORT` | 3000 | Local Grafana interface with the monitoring profile |
 | `FAIRSLOT_SLOTS` | 1 | Choose 1 or 2 per worker for 3 or 6 total slots |
+| `FAIRSLOT_RECOVERY_DRILLS` | 1 | Set to 0 to disable new drills while keeping recovery history available |
 
 PostgreSQL has no published host port. Its internal network connects only the coordinator and database. Each worker uses a distinct registered identity. To add a worker beyond the three examples, provision its own key and volume and add an instance to the Compose file. Replicas sharing one identity also share its slot cap.
 
@@ -56,12 +57,16 @@ PostgreSQL has no published host port. Its internal network connects only the co
 
 ## Verification and troubleshooting
 
+For an interactive check, open [Recovery](http://127.0.0.1:4317/console#recovery) with the operator key. Wait for the queue to drain and select **Run recovery drill**. A separate process in the coordinator container exits during a fixed test job. The coordinator records its exit and a regular worker takes over after lease expiry. The drill requires a registered worker seen within ten seconds. It leaves an auditable Orbit job and uses no Docker socket. [Timeline walkthrough](../README.md#watch-a-worker-recover-a-job)
+
 With Node.js 22.20+ on the host, use the same smoke test as CI. No host package installation is necessary. Each run submits one synthetic job, repeats the submission with the same idempotency key, and verifies one retry and a successful result. It also checks authentication, worker registration and metrics collection.
 
 ```sh
 npm run test:compose
 # With the optional dashboard running
 npm run test:compose -- --monitoring
+# Full CI check with monitoring and an extra crash drill on an idle stack
+npm run test:compose -- --monitoring --recovery
 ```
 
 | Symptom | Check |

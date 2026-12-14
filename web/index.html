@@ -15,6 +15,7 @@
       <a class="brand" href="#overview" aria-label="FairSlot overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>FairSlot</a>
       <nav aria-label="Console">
         <a href="#overview" id="nav-overview" aria-current="page">Overview</a>
+        <a href="#recovery" id="nav-recovery">Recovery</a>
         <a href="#lab" id="nav-lab">Fairness Lab</a>
       </nav>
       <span class="connection" id="connection" data-state="pending"><i></i><span>Connecting</span></span>
@@ -42,7 +43,10 @@
           <h1 id="overview-heading">Queue overview<span>.</span></h1>
           <p class="lede">Monitor tenant backlogs, worker activity, and job outcomes.</p>
         </div>
-        <button class="button primary" id="seed" type="button"><span aria-hidden="true">▶</span> Run live workload</button>
+        <div class="overview-actions">
+          <a class="button secondary" href="#recovery">Worker recovery ↗</a>
+          <button class="button primary" id="seed" type="button"><span aria-hidden="true">▶</span> Run live workload</button>
+        </div>
       </div>
       <div class="summary" aria-label="Queue totals">
         <article class="stat"><div class="stat-label"><i class="mark queued"></i> Queued</div><strong id="count-queued">—</strong><p id="queue-subtitle">Ready and scheduled jobs</p></article>
@@ -83,6 +87,65 @@
         </div>
       </section>
       <footer><span>FairSlot <span class="footer-separator">/</span> v0.1</span><span id="last-updated"></span></footer>
+    </section>
+
+    <section id="recovery" aria-labelledby="recovery-heading" hidden>
+      <div class="page-head">
+        <div>
+          <p class="eyebrow">Operator console</p>
+          <h1 id="recovery-heading">Worker recovery<span>.</span></h1>
+          <p class="lede" id="drill-description">Follow a job through lease expiry, retry and reassignment.</p>
+        </div>
+        <button class="button primary" id="drill" type="button" hidden>Run recovery drill</button>
+      </div>
+      <div class="recovery-toolbar">
+        <label>Recent incidents <select id="incidents" aria-label="Recent incidents"></select></label>
+        <button class="button secondary" id="inspect-recovery" hidden>Inspect job</button>
+      </div>
+      <p id="recovery-message" role="status"></p>
+      <div id="recovery-empty" class="panel recovery-empty" hidden>
+        <h2>No recent lease losses</h2>
+        <p id="recovery-hint"></p>
+        <ol><li>Worker claims job</li><li>Lease expires</li><li>Retry scheduled</li><li>Job reclaimed</li></ol>
+      </div>
+      <div id="recovery-trace" hidden>
+        <section class="panel handoff">
+          <div class="panel-head">
+            <div><h2 id="trace-title"></h2><p id="trace-meta"></p></div>
+            <span id="trace-state" role="status" class="count-pill"></span>
+          </div>
+          <div class="handoff-flow">
+            <div><span>Original worker</span><strong id="source-worker"></strong><small id="source-note"></small></div>
+            <div class="handoff-center"><span id="recovery-measure"></span><strong id="recovery-time"></strong>
+              <progress aria-label="Lease or retry time remaining" id="recovery-progress" hidden></progress>
+              <small id="recovery-note"></small></div>
+            <div><span id="target-label">Recovery worker</span><strong id="target-worker"></strong><small id="target-note"></small></div>
+          </div>
+        </section>
+        <section class="panel timeline">
+          <div class="panel-head">
+            <div><h2>Recovery timeline</h2><p>Inspect an event or play back the recorded steps.</p></div>
+            <div class="overview-actions">
+              <button class="button secondary" id="play-trace">▶ Play timeline</button>
+              <button class="button secondary" id="follow-trace">Follow latest</button>
+            </div>
+          </div>
+          <div class="timeline-grid">
+            <ol id="trace-events" aria-label="Job events"></ol>
+            <div class="event-card">
+              <p class="eyebrow" id="step-count"></p>
+              <h3 id="step-title"></h3>
+              <p id="step-detail"></p>
+              <dl><dt>Local time</dt><dd id="step-time"></dd><dt>Since submission</dt><dd id="step-elapsed"></dd></dl>
+              <div class="scrubber">
+                <button class="button secondary" id="step-back" aria-label="Previous event">←</button>
+                <input id="seek-trace" type="range" min="0" step="1" aria-label="Timeline event">
+                <button class="button secondary" id="step-next" aria-label="Next event">→</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
     </section>
 
     <section id="lab" aria-labelledby="lab-heading" hidden>

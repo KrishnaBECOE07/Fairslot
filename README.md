@@ -61,6 +61,16 @@ PostgreSQL coordinators share job state, quotas, and scheduling decisions. The o
 
 [Open the job audit screenshot](docs/media/job-audit.jpg) to see a dispatch explanation, a retry, and the replay action.
 
+## Watch a worker recover a job
+
+Start [Docker Compose](#run-with-docker-compose) or `npm run demo`, then open [Recovery](http://127.0.0.1:4317/console#recovery) in the operator console.
+
+1. With the queue empty and a worker online, select **Run recovery drill**. A disposable Node.js process starts a fixed Orbit test job and exits mid-attempt. Regular workers stay online.
+2. Watch the six-second lease count down. The scheduler retries the same job after a short backoff. A regular worker claims attempt two and completes it. The dashboard shows both worker IDs and the time from observed exit to reclaim.
+3. Select an event, drag the slider or choose **Play timeline**. Playback reads recorded events without submitting another job. **Follow latest** resumes live tracking. You can also open any job in Overview and choose **View timeline**.
+
+The drill uses real capacity and leaves a job in the ledger. For ordinary workers a missed heartbeat can have several causes. The timeline shows **Lease expired** and measures expiry to reclaim when no process exit was observed. A handler retry alone does not count as a recovered lease.
+
 ## Run with Docker Compose
 
 Run the real engine with Docker Desktop in Linux container mode or Docker Engine with Compose v2. The stack builds one Node.js image, initializes local credentials and starts PostgreSQL, a coordinator, three workers and Prometheus. No local Node.js installation or `.env` file is needed.
@@ -89,6 +99,7 @@ Open [the operator console](http://127.0.0.1:4317/console). Select **Run live wo
 The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. The [Pages workflow](.github/workflows/pages.yml) tests and publishes these files from `main`. The operator console and database stay on the coordinator.
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
+- **Recovery** follows a job through lease expiry, retry, reclaim and completion. [Run a crash drill](#watch-a-worker-recover-a-job) to see it live.
 - **Fairness Lab** compares global FIFO against FairSlot using the same input jobs and worker slots. Change the bulk backlog or worker count and rerun the comparison.
 
 The default database is `data/fairslot.db`. Jobs, results, and dispatch history persist across runs. For separate processes, run `npm start` in one terminal and `npm run worker` in each worker terminal.
@@ -166,6 +177,9 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 | `POST /api/tenants` | Operator only. Create a tenant using `id`, `name`, `weight`, `max_running`, and optional `quotas`. |
 | `PATCH /api/tenants/{id}/quotas` | Operator only. Update one or more quotas. |
 | `GET /api/dashboard?status=running` | Read counts, tenants, workers, and up to 25 recent jobs. The status filter is optional and applies to the jobs list. |
+| `GET /api/recovery` | Operator only. Lists up to 12 drills and lease losses from the latest 1,000 ledger events and reports whether drills are enabled. |
+| `GET /api/recovery/{id}` | Operator only. Returns job timing, status and events without the payload, result or lease token. |
+| `POST /api/recovery` | Operator only. Send `{}` to start one fixed drill. Returns 201 with the job ID, 403 if disabled, or 409 for a busy queue or no recently active worker. |
 | `GET /api/lab?bulk=100000&workers=4` | Run the fixed-duration queue comparison. |
 | `GET /metrics` | Prometheus text exposition. Accessible to operator and monitor keys in scoped mode. |
 | `POST /api/worker/v1/register` | Record a `worker_id` and its advertised `slots` (1–64). |
@@ -304,6 +318,7 @@ The table reports medians from three runs per configuration on one Windows machi
 | `FAIRSLOT_DATABASE_URL` | Coordinator | Unset. Set a PostgreSQL URL to use PostgreSQL. |
 | `FAIRSLOT_DATABASE_URL_FILE` | Coordinator | Alternative path to a file containing the PostgreSQL URL. |
 | `FAIRSLOT_LEASE_MS` | Coordinator | `6000` |
+| `FAIRSLOT_RECOVERY_DRILLS` | Coordinator | `0` for standalone use, `1` in Compose and `npm run demo`. Set to `0` to keep the timeline read-only. |
 | `FAIRSLOT_AGING_MS` | Coordinator | `30000` |
 | `FAIRSLOT_URL` | Worker | `http://127.0.0.1:4317` |
 | `FAIRSLOT_URLS` | Worker | Optional comma-separated list of coordinators sharing one PostgreSQL ledger. Takes precedence over `FAIRSLOT_URL`. |
