@@ -7,6 +7,7 @@
   <meta name="description" content="Inspect the FairSlot distributed job queue and compare tenant queue wait against FIFO.">
   <title>FairSlot · Operator console</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/web/public/lab.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -151,37 +152,9 @@
     <section id="lab" aria-labelledby="lab-heading" hidden>
       <div class="page-head">
         <div><p class="eyebrow">Scheduler comparison</p><h1 id="lab-heading">Fairness Lab<span>.</span></h1>
-        <p class="lede">See how a bulk submission changes queue wait for smaller tenants.</p></div>
+        <p class="lede">Simulate four scheduling policies in your browser. Live queues stay unchanged.</p></div>
       </div>
-      <div class="lab-controls panel">
-        <div><h2>Noisy neighbor</h2><p>Northstar submits first. Lumen, Terrace, and Orbit add 1,000 jobs in total.</p></div>
-        <form id="lab-form">
-          <label>Northstar jobs <input id="bulk" type="number" min="100" max="200000" value="100000" required></label>
-          <label>Worker slots <input id="slots" type="number" min="1" max="64" value="4" required></label>
-          <button class="button primary" id="simulate" type="submit">Run comparison</button>
-        </form>
-      </div>
-      <p class="lab-method">Simulated queue wait. All jobs arrive before dispatch, run for 250 ms, and use the same worker pool. FairSlot uses equal weights. Both policies run with tenant caps disabled.</p>
-      <div id="lab-results" hidden>
-        <section class="panel dispatch-panel">
-          <div class="panel-head"><div><h2>First 24 dispatches</h2><p id="dispatch-note"></p></div></div>
-          <div class="dispatch-body">
-            <div class="dispatch-row"><span>Global FIFO</span><div id="fifo-track" class="track"></div></div>
-            <div class="dispatch-row"><span>FairSlot</span><div id="fair-track" class="track"></div></div>
-            <ul class="legend" id="legend"></ul>
-          </div>
-        </section>
-        <section class="panel lab-results">
-          <div class="panel-head"><div><h2>Queue wait by tenant</h2><p>Measured from arrival to the start of processing.</p></div></div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th scope="col">Tenant</th><th scope="col">Jobs</th><th scope="col">FIFO first</th><th scope="col">FairSlot first</th><th scope="col">FIFO p95</th><th scope="col">FairSlot p95</th></tr></thead>
-              <tbody id="lab-rows"></tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-      <p id="lab-status" class="inline-status" role="status"></p>
+      <div id="fairness-lab"></div>
     </section>
   </main>
 

@@ -60,7 +60,7 @@ p, small, label, .numbers, .metrics, footer, #events { color: var(--muted) }
 .motion { position: absolute; bottom: 0; right: 3%; padding: 0; width: 32px; height: 32px; color: var(--muted); background: var(--bg); font-size: 12px }
 .northstar { color: var(--gold) }
 .lumen { color: #84b6ff }
-.terrace, .better { color: var(--mint) }
+.terrace { color: var(--mint) }
 .orbit { color: #bea4ff }
 .comparison, .evidence { padding: 48px 0; border-top: 1px solid var(--line) }
 .split, .line { justify-content: space-between; gap: 14px }
@@ -79,11 +79,10 @@ p, small, label, .numbers, .metrics, footer, #events { color: var(--muted) }
 .legend { flex-wrap: wrap; margin: 20px 0 0 86px; gap: 8px 24px }
 .tenant { display: inline-flex; align-items: center; gap: 7px; font-size: 13px }
 .tenant i { width: 8px; height: 8px; border-radius: 50%; background: currentColor }
-.numbers, .metrics, .pair, .fields { display: grid; gap: 20px }
+.numbers, .metrics, .pair { display: grid; gap: 20px }
 .numbers { grid-template-columns: repeat(3,1fr); margin: 26px 0; font-size: 14px }
 .numbers strong, .metrics strong { display: block; color: var(--ink); font-size: 32px; letter-spacing: -.045em; font-weight: 620; font-variant-numeric: tabular-nums }
 .heading { padding: 54px 0 32px }
-.fields { grid-template-columns: repeat(6,1fr); gap: 14px; margin-bottom: 22px }
 label { font-size: 13px }
 input,select { background: var(--bg); padding: 9px; font-weight: 450; max-width: 100% }
 input { display: block; margin-top: 7px; width: 100%; font-family: var(--mono) }
@@ -122,7 +121,6 @@ footer img { width: 24px; height: 24px }
   .frame { width: 92% }
   .hero { gap: 2% }
   .hero .button { font-size: 14px; padding: 10px 14px }
-  .fields { grid-template-columns: repeat(3,1fr) }
   .panel { padding: 20px }
   .line { gap: 6px }
   header .frame { gap: 34px }
@@ -147,7 +145,6 @@ footer img { width: 24px; height: 24px }
   .frame { width: 90% }
   header .frame { height: auto; flex-wrap: wrap; gap: 16px; padding: 14px 0 }
   nav { order: 3; width: 100%; gap: 22px; font-size: 13px }
-  .fields { grid-template-columns: repeat(2,minmax(0,1fr)) }
   .comparison, .evidence { padding: 32px 0 }
   .panel { padding: 16px }
   .legend { gap: 6px 12px }
@@ -164,7 +161,7 @@ footer img { width: 24px; height: 24px }
 @media (max-width: 380px) {
   nav { gap: 14px }
   .hero .button { width: 100% }
-  .control .actions, .fields { grid-template-columns: 1fr }
+  .control .actions { grid-template-columns: 1fr }
   .line b { min-width: 0 }
   progress { width: 22% }
 }

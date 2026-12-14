@@ -8,6 +8,8 @@ on:
       - 'scripts/build-demo.js'
       - 'src/public-site.js'
       - 'src/policy.js'
+      - 'src/lab.js'
+      - 'test/lab.test.js'
       - 'src/scenario.js'
       - 'test/public-demo.test.js'
       - 'web/public/**'
@@ -33,6 +35,7 @@ jobs:
           node-version: 22.20.0
           package-manager-cache: false
       - run: node --check web/public/main.js
+      - run: node --check web/public/lab.js && node --check web/public/lab-worker.js
       - run: npm test
       - run: npm run build:demo
       - uses: actions/upload-pages-artifact@v4

@@ -1,3 +1,4 @@
+import { mountLab } from '/web/public/lab.js';
 import { recoveryView } from './recovery.js';
 
 const byId = (id) => document.getElementById(id);
@@ -298,53 +299,6 @@ async function inspectJob(id) {
   }
 }
 
-function drawTrack(id, sequence, names) {
-  const track = byId(id);
-  track.setAttribute('role', 'img');
-  track.setAttribute('aria-label', sequence.map((tenant) => names.get(tenant)).join(', '));
-  track.replaceChildren(...sequence.map((tenant, index) => {
-    const segment = element('span', '', 'track-segment');
-    segment.dataset.tenant = tenant;
-    segment.title = `Dispatch ${index + 1} · ${names.get(tenant)}`;
-    return segment;
-  }));
-}
-
-async function runLab() {
-  const button = byId('simulate');
-  if (button.disabled) return;
-  button.disabled = true;
-  const status = byId('lab-status');
-  status.textContent = 'Running comparison…';
-  try {
-    const params = new URLSearchParams({ bulk: byId('bulk').value, workers: byId('slots').value });
-    const data = await request(`/api/lab?${params}`);
-    const names = new Map(data.fairslot.tenants.map(({ id, name }) => [id, name]));
-    drawTrack('fifo-track', data.fifo.first_24, names);
-    drawTrack('fair-track', data.fairslot.first_24, names);
-    byId('legend').replaceChildren(...data.fairslot.tenants.map(({ id, name }) => {
-      const item = element('li');
-      item.append(tenantLabel(id, name));
-      return item;
-    }));
-    byId('dispatch-note').textContent = `${numbers.format(data.total)} jobs across ${data.workers} worker ${data.workers === 1 ? 'slot' : 'slots'}.`;
-    byId('lab-rows').replaceChildren(...data.fairslot.tenants.map((tenant, index) => {
-      const fifo = data.fifo.tenants[index];
-      const fairFirst = element('span', duration(tenant.first_ms), tenant.first_ms < fifo.first_ms ? 'improved' : '');
-      const fairP95 = element('span', duration(tenant.p95_ms), tenant.p95_ms < fifo.p95_ms ? 'improved' : '');
-      return row(tenantLabel(tenant.id, tenant.name), numbers.format(tenant.count),
-        duration(fifo.first_ms), fairFirst, duration(fifo.p95_ms), fairP95);
-    }));
-    byId('lab-results').hidden = false;
-    status.textContent = '';
-    labLoaded = true;
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-}
-
 const recovery = recoveryView({ request, inspectJob, lockConsole, connection, duration, describeEvent });
 
 function navigate() {
@@ -359,7 +313,10 @@ function navigate() {
     else byId('nav-' + name).removeAttribute('aria-current');
   }
   if (trace) recovery.open(trace[1]);
-  if (page === 'lab' && !labLoaded) void runLab();
+  if (page === 'lab' && !labLoaded) {
+    mountLab(byId('fairness-lab'));
+    labLoaded = true;
+  }
   if (page === 'overview') void refreshDashboard();
 }
 
@@ -406,10 +363,6 @@ byId('seed').addEventListener('click', async (event) => {
   } finally {
     button.disabled = false;
   }
-});
-byId('lab-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  void runLab();
 });
 window.addEventListener('hashchange', navigate);
 window.addEventListener('visibilitychange', () => {

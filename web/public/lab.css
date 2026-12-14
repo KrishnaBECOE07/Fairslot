@@ -1,0 +1,99 @@
+.fl {
+  --gold: #ffbc63;
+  --card: #171c20;
+  --edge: #353e43;
+  --soft: #abb6bd;
+  padding-bottom: 35px;
+  color: var(--ink);
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+.fl [hidden] { display: none !important }
+.fl .fl-panel, .fl dialog { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: clamp(16px,2vw,26px); color: inherit }
+.fl .fl-panel + .fl-panel { margin-top: 18px }
+.fl .fl-bar, .fl .fl-group { display: flex; align-items: center; flex-wrap: wrap; gap: 10px }
+.fl .fl-bar { justify-content: space-between }
+.fl h2 { font-size: 21px; letter-spacing: -.035em; margin: 0; font-weight: 680 }
+.fl p { font-size: 14px; line-height: 1.6; color: var(--soft); margin: 15px 0 0 }
+.fl #fl-status { margin: 12px 0 19px; font-size: 13px }
+.fl :is(button, input, select) {
+  background: #1d2428; color: inherit; border: 1px solid #3b454b; border-radius: 8px;
+  padding: 8px 12px; min-height: 38px; margin: 0; font: 600 13px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+.fl button:hover { background: #30393e }
+.fl button[aria-pressed=true] { color: var(--gold); background: #322a21; border-color: #916a38 }
+.fl .fl-run { background: var(--gold); border-color: var(--gold); color: #21190d; font-weight: 680 }
+.fl .fl-run:hover { background: #ffd397; color: #21190d }
+.fl #fl-chart { gap: 0; padding: 3px; background: #101416; border-radius: 9px }
+.fl #fl-chart button { background: transparent; color: var(--soft); border: none; font-size: 12px; min-height: 32px; padding: 6px 12px }
+.fl #fl-chart button:is(:hover,[aria-pressed=true]) { background: #2b3439; color: var(--ink); border-radius: 6px }
+.fl #fl-tracks { display: grid; gap: 10px; margin: 20px 0 16px }
+.fl .fl-line { display: grid; grid-template-columns: 165px minmax(0,1fr); align-items: center; gap: 12px; font-size: 13px }
+.fl b { font-weight: 620; color: var(--ink) }
+.fl .fl-sequence, .fl .fl-shares { display: flex; gap: 4px }
+.fl .fl-sequence span, .fl .fl-shares span {
+  display: grid; place-items: center; min-width: 0; flex: 1; height: 32px; color: #101618;
+  border-radius: 4px; background: var(--tone); font: bold 12px var(--mono);
+}
+.fl .fl-sequence span:hover { outline: 2px solid var(--ink); outline-offset: 1px }
+.fl .fl-shares { gap: 0; overflow: hidden; border-radius: 5px }
+.fl .fl-shares span { flex: none; border-radius: 0; overflow: hidden; container-type: inline-size }
+.fl .fl-shares span b { color: inherit }
+@container (width < 56px) {
+  .fl .fl-shares span b { display: none }
+}
+.fl .fl-northstar { --tone: var(--gold) }
+.fl .fl-lumen { --tone: #84b6ff }
+.fl .fl-terrace { --tone: #69dbb3 }
+.fl .fl-orbit { --tone: #bea4ff }
+.fl .fl-delta { --tone: #ffa398 }
+.fl .fl-vega { --tone: #70dceb }
+.fl .fl-atlas { --tone: #e6e587 }
+.fl .fl-pulse { --tone: #e899c9 }
+.fl #fl-key { gap: 8px 22px; padding-left: 177px }
+.fl .fl-name { display: inline-flex; align-items: center; gap: 7px; color: var(--tone); font-weight: 560; font-size: 13px }
+.fl .fl-name::before { content: ""; background: currentColor; width: 8px; height: 8px; border-radius: 50% }
+.fl .fl-note { padding-top: 14px; border-top: 1px solid var(--line); color: var(--ink) }
+.fl .fl-scroll { margin-top: 16px; overflow-x: auto; scrollbar-width: thin }
+.fl table { font-size: 14px; table-layout: fixed; min-width: 730px; border-collapse: separate; border-spacing: 0 }
+.fl table :is(th,td) { font-size: inherit; background: var(--card); text-align: right; padding: 12px 10px; white-space: normal; border: 0; border-bottom: 1px solid var(--line) }
+.fl table th { font-weight: 570; color: var(--soft); line-height: 1.4 }
+.fl table th:first-child { text-align: left; padding-left: 0; position: sticky; left: 0 }
+.fl table td { font-variant-numeric: tabular-nums; white-space: nowrap }
+.fl table :is(th,td):last-child { color: var(--mint); background: #69dbb309; padding-right: 16px }
+.fl table small { display: block; color: var(--soft); font-size: 12px; font-weight: 400 }
+.fl summary { cursor: pointer; font-weight: 600; font-size: 15px }
+.fl dialog { width: min(850px,94vw); max-height: 92dvh; overflow: auto }
+.fl dialog::backdrop { background: #030609bc }
+.fl dialog .fl-group { margin-top: 18px; column-gap: 24px }
+.fl label { display: flex; gap: 8px; align-items: center; font-size: 13px; min-width: 0; color: var(--soft) }
+.fl input, .fl select { background: #101416; font-weight: 500; color: var(--ink) }
+.fl input { font: 14px var(--mono); width: 100%; padding: 8px; min-width: 0 }
+.fl [name=workers] { width: 72px }
+.fl .fl-grid { display: grid; grid-template-columns: 1.1fr 1.2fr .85fr 1.25fr .9fr .85fr; align-items: center; border: none; padding: 0; margin: 9px 0; gap: 10px; min-width: 0 }
+.fl .fl-labels { margin-top: 22px; color: var(--soft); font-size: 12px }
+.fl fieldset label span { display: none }
+.fl .fl-apply { margin-top: 19px; padding-top: 16px; border-top: 1px solid var(--edge) }
+@media (max-width: 900px) {
+  .fl .fl-line { grid-template-columns: 122px minmax(0,1fr) }
+  .fl #fl-key { padding-left: 134px }
+  .fl .fl-sequence { gap: 2px }
+}
+@media (max-width: 720px) {
+  .fl .fl-line { grid-template-columns: 1fr; gap: 5px }
+  .fl #fl-key { padding-left: 0; gap: 7px 14px }
+  .fl .fl-name { font-size: 12px }
+  .fl .fl-sequence { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 3px }
+  .fl .fl-sequence span { height: 22px; font-size: 11px }
+  .fl .fl-shares span { font-size: 10px }
+  .fl .fl-group { gap: 6px }
+  .fl button { font-size: 12px; padding: 8px 9px }
+  .fl .fl-labels { display: none }
+  .fl fieldset.fl-grid { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 12px 0; border-top: 1px solid var(--line) }
+  .fl fieldset label { display: grid; font-size: 11px; gap: 4px }
+  .fl fieldset label span { display: block }
+  .fl input { font-size: 16px }
+  .fl dialog .fl-group { column-gap: 12px }
+  .fl .fl-apply { position: sticky; bottom: -17px; padding: 12px 0; margin: 0; background: var(--card) }
+  .fl table { font-size: 12px; min-width: 590px }
+  .fl .fl-scroll { padding-bottom: 6px }
+}

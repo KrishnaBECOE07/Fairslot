@@ -1,3 +1,4 @@
+import { mountLab } from './lab.js';
 import { simulate, tenants } from '../../src/scenario.js';
 import { createSandbox, tickMs } from './sandbox.js';
 
@@ -13,8 +14,8 @@ function node(tag, text, className = '') {
   return element;
 }
 
-function compare(settings) {
-  const { fifo, fairslot, total, workers } = simulate(settings);
+function preview() {
+  const { fifo, fairslot } = simulate();
   [fifo, fairslot].forEach(({ first_24 }, i) => {
     el('track-' + i).replaceChildren(...first_24.map((id, n) => {
       const segment = node('span', id[0].toUpperCase(), id);
@@ -23,36 +24,8 @@ function compare(settings) {
       return segment;
     }));
   });
-  if (!el('rows')) {
-    el('summary').textContent = 'All four tenants start in the first wave with FairSlot. Under FIFO, the first small tenant waits ' +
-      duration(fifo.tenants[1].first_ms) + ' for a slot.';
-    return;
-  }
-  el('summary').textContent = `${count(total)} jobs · ${workers} worker slot${workers === 1 ? '' : 's'} · weights ${settings.weights.join(' / ')}`;
-  el('rows').replaceChildren(...fairslot.tenants.map((t, i) => {
-    const baseline = fifo.tenants[i];
-    const tr = document.createElement('tr');
-    tr.append(node('th', t.name, t.id), node('td', count(t.count)));
-    for (const key of ['first_ms','p95_ms']) {
-      tr.append(node('td', duration(baseline[key])), node('td', duration(t[key]), t[key] < baseline[key] ? 'better' : ''));
-    }
-    return tr;
-  }));
-}
-
-function initLab() {
-  const form = el('settings');
-  function run() {
-    const data = new FormData(form);
-    compare({ bulk: Number(data.get('bulk')), workers: Number(data.get('workers')),
-      weights: tenants.map(t => Number(data.get(t.id))) });
-    el('changes').textContent = '';
-  }
-  form.addEventListener('input', () => { el('changes').textContent = 'Run again to apply changes.'; });
-  form.addEventListener('submit', event => { event.preventDefault(); run(); });
-  // A native reset restores the fields after dispatching the event.
-  form.addEventListener('reset', () => requestAnimationFrame(run));
-  run();
+  el('summary').textContent = 'All four tenants start in the first wave with FairSlot. Under FIFO, the first small tenant waits ' +
+    duration(fifo.tenants[1].first_ms) + ' for a slot.';
 }
 
 function initDemo() {
@@ -163,7 +136,7 @@ function initDemo() {
 }
 
 if (document.body.dataset.page === 'home') {
-  compare();
+  preview();
   const svg = document.querySelector('.diagram svg');
   const motion = document.querySelector('.motion');
   function toggle(paused) {
@@ -175,5 +148,5 @@ if (document.body.dataset.page === 'home') {
   toggle(matchMedia('(prefers-reduced-motion: reduce)').matches);
   motion.onclick = () => toggle(!svg.animationsPaused());
 }
-if (el('settings')) initLab();
+if (el('fairness-lab')) mountLab(el('fairness-lab'));
 if (el('slots')) initDemo();

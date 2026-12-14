@@ -12,7 +12,9 @@
 
 ## Demo
 
-**[Try the browser sandbox](https://krishnabecoe07.github.io/Fairslot/demo/)**. Select **Run workload**, then **Simulate crash**. Follow the selected job from the failed worker to the replacement in its event history. In the [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/), increase Lumen’s weight and compare its p95 queue wait with FIFO.
+**[Try the browser sandbox](https://krishnabecoe07.github.io/Fairslot/demo/)**. Select **Run workload**, then **Simulate crash**. Follow the selected job from the failed worker to the replacement in its event history.
+
+**[Compare four schedulers in the Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/)**. Start with **Mixed costs** and switch to **Service shares**. Northstar and Lumen have the same weight, but a Northstar job costs eight times as much. See how each policy divides the work, then change the estimates and rerun.
 
 The public demo runs the scheduler’s tenant selection and service accounting in your browser. It simulates workers and leases on a virtual clock. Each tab has its own data, makes no API calls and requires no key. The recording below shows the local operator console with real worker processes.
 
@@ -100,7 +102,7 @@ The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
 - **Recovery** follows a job through lease expiry, retry, reclaim and completion. [Run a crash drill](#watch-a-worker-recover-a-job) to see it live.
-- **Fairness Lab** compares global FIFO against FairSlot using the same input jobs and worker slots. Change the bulk backlog or worker count and rerun the comparison.
+- **Fairness Lab** compares FIFO, Round Robin, Weighted Round Robin and FairSlot. The [workload editor and results](#advanced-fairness-lab) run entirely in the browser.
 
 The default database is `data/fairslot.db`. Jobs, results, and dispatch history persist across runs. For separate processes, run `npm start` in one terminal and `npm run worker` in each worker terminal.
 
@@ -180,7 +182,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 | `GET /api/recovery` | Operator only. Lists up to 12 drills and lease losses from the latest 1,000 ledger events and reports whether drills are enabled. |
 | `GET /api/recovery/{id}` | Operator only. Returns job timing, status and events without the payload, result or lease token. |
 | `POST /api/recovery` | Operator only. Send `{}` to start one fixed drill. Returns 201 with the job ID, 403 if disabled, or 409 for a busy queue or no recently active worker. |
-| `GET /api/lab?bulk=100000&workers=4` | Run the fixed-duration queue comparison. |
+| `GET /api/lab?bulk=100000&workers=4` | Original fixed-duration FIFO and FairSlot benchmark. The advanced browser lab runs locally and needs no API calls. |
 | `GET /metrics` | Prometheus text exposition. Accessible to operator and monitor keys in scoped mode. |
 | `POST /api/worker/v1/register` | Record a `worker_id` and its advertised `slots` (1–64). |
 | `POST /api/worker/v1/claim` | Claim with a worker identity. Returns 204 when its registered capacity is full or no job is eligible. |
@@ -252,6 +254,20 @@ The integration tests kill an active worker, verify that a replacement recovers 
 To run the same ledger contract against PostgreSQL and test failover between two coordinator processes, set `FAIRSLOT_TEST_DATABASE_URL` to a test database whose role can create schemas, then run `npm run test:postgres`. The tests create and remove their own schemas.
 
 ## Benchmarks
+
+### Advanced Fairness Lab
+
+Open the [public lab](https://krishnabecoe07.github.io/Fairslot/lab/) or the [operator console lab](http://127.0.0.1:4317/console#lab). All four policies see the same jobs, grouped in tenant order and ready at time zero. They skip queues at their concurrency cap. FairSlot uses the [same selection and service accounting](src/policy.js) as the coordinator.
+
+| Preset | What to look for |
+| --- | --- |
+| Mixed costs | In the first 800 dispatches, the largest gap between estimated cost share and weight target is 0.17 percentage points for FairSlot and 33.50 for Weighted Round Robin. Round Robin has a slightly shorter overall p95 wait at 429.250 seconds versus FairSlot’s 429.375 seconds. |
+| Noisy neighbor | Reproduce the 101,000-job comparison below. Switch the tenant table to **First dispatch** to see how long small queues wait. |
+| Concurrency caps | Northstar has the largest weight and a one-slot cap. Raise its cap and inspect how utilization and service shares change. |
+
+**Configure workload** accepts 2–8 tenants and 1–64 worker slots. For each tenant, set 1–200,000 jobs, weight 1–100, duration 1–60,000 ms, estimated cost 1–1,000 and slot cap 1–64. All jobs in one queue use its settings. **Export JSON** includes the inputs, metrics and first 24 dispatches per policy. **Export CSV** gives one row per tenant and policy with inputs and metrics. To reproduce a JSON run in Node.js, pass the report’s `settings` to [`comparePolicies`](src/lab.js).
+
+The lab measures service deviation over the first 1,000 dispatches or the shortest queue’s job count, whichever is smaller. This gives each policy the same sample size while all queues have demand. It compares each tenant’s fraction of dispatched estimated cost with its fraction of total weight. Caps can make those targets unreachable. The other metrics cover the full run. Virtual time excludes scheduler, storage and network overhead. See [the tests](test/lab.test.js) for reproducible examples and the PostgreSQL results below for live measurements.
 
 ### FIFO simulation
 

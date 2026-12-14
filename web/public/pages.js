@@ -70,19 +70,8 @@ function home() {
 const heading = (label, title, intro) => `<div class="heading"><p class="eyebrow">${label}</p><h1>${title}<em>.</em></h1><p>${intro}</p></div>`;
 
 function lab() {
-  return `${heading('Browser simulation', 'Fairness Lab', 'Compare first-in, first-out (FIFO) with weighted scheduling on the same jobs. Increase a tenant’s weight to give it a larger share of dispatches.')}
-    <form id="settings" class="panel">
-      <div class="fields"><label>Northstar jobs<input name="bulk" type="number" min="100" max="200000" value="100000" required></label>
-        <label>Worker slots<input name="workers" type="number" min="1" max="64" value="4" required></label>
-        ${tenants.map(t => `<label>${tenantLabel(t)} weight<input name="${t.id}" type="number" min="1" max="100" value="1" required></label>`).join('')}
-      </div><div class="actions"><button class="primary">Run comparison →</button><button type="reset">Reset</button><small id="changes" role="status"></small></div>
-    </form>
-    <p class="small">Each job takes 250 ms. All arrive before dispatch, grouped by tenant in the order below. Both policies run without tenant concurrency caps.</p>
-    <div class="panel"><h2>First 24 dispatches</h2>${tracks}</div>
-    <section class="panel"><h2>Queue wait by tenant</h2><p id="summary" role="status"></p>
-      <div class="table"><table><thead><tr><th>Tenant</th><th>Jobs</th><th>FIFO first</th><th>FairSlot first</th><th>FIFO p95</th><th>FairSlot p95</th></tr></thead><tbody id="rows"></tbody></table></div>
-      <small>p95 is the time by which 95% of that tenant’s jobs have started. Times use a virtual clock.</small>
-    </section>`;
+  return `${heading('Browser simulation', 'Fairness Lab', 'Give four schedulers the same jobs. See who gets the first slots, how long tenants wait and how closely each policy follows their weights.')}
+    <div id="fairness-lab"></div>`;
 }
 
 function demo() {
@@ -126,6 +115,7 @@ export function renderPage(page, prefix, local = false) {
   <meta name="description" content="Explore weighted job scheduling, compare FIFO queue waits and simulate worker recovery in your browser.">
   <link rel="icon" href="${prefix}web/public/mark.svg">
   <link rel="stylesheet" href="${prefix}web/public/theme.css">
+  ${page === 'lab' ? `<link rel="stylesheet" href="${prefix}web/public/lab.css">` : ''}
   <script type="module" src="${prefix}web/public/main.js"></script>
 </head>
 <body data-page="${page}"><header><div class="frame">

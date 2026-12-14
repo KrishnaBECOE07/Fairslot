@@ -11,7 +11,8 @@ test('Pages build is self-contained under a project subpath and excludes operato
   const files = publicSite();
   const root = 'https://example.org/Fairslot/';
   assert.deepEqual([...files.keys()].sort(), [
-    'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'src/policy.js', 'src/scenario.js',
+    'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'src/lab.js', 'src/policy.js', 'src/scenario.js',
+    'web/public/lab-worker.js', 'web/public/lab.css', 'web/public/lab.js',
     'web/public/main.js', 'web/public/mark.svg', 'web/public/sandbox.js', 'web/public/theme.css',
   ]);
   for (const [name, body] of files) {

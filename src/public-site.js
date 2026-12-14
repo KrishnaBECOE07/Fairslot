@@ -4,6 +4,7 @@ import { renderPage, routes } from '../web/public/pages.js';
 // Only these browser modules and generated pages may reach the public host.
 const assets = [
   'web/public/main.js', 'web/public/sandbox.js', 'web/public/theme.css',
+  'web/public/lab.css', 'web/public/lab.js', 'web/public/lab-worker.js', 'src/lab.js',
   'web/public/mark.svg', 'src/policy.js', 'src/scenario.js',
 ];
 const types = { css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', html: 'text/html' };
