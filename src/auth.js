@@ -29,6 +29,15 @@ export function loadCredentials(filename) {
   return filename ? parseCredentials(JSON.parse(readFileSync(filename, 'utf8'))) : null;
 }
 
+export function readSecret(name, env = process.env) {
+  const file = env[name + '_FILE'];
+  if (!file) return env[name];
+  if (env[name]) throw new Error(`Set only one of ${name} and ${name}_FILE.`);
+  const value = readFileSync(file, 'utf8').trim();
+  if (!value) throw new Error(`${name}_FILE is empty.`);
+  return value;
+}
+
 export function parseCredentials(records) {
   if (!Array.isArray(records) || !records.length) throw new Error('Provide a nonempty credential array.');
   const byDigest = new Map();

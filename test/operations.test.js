@@ -1,15 +1,43 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { issueCredential, parseCredentials } from '../src/auth.js';
+import { issueCredential, parseCredentials, readSecret } from '../src/auth.js';
 import { createHandlerRegistry, executeJob, HandlerFailure } from '../src/handlers.js';
 import { startCoordinator } from '../src/server.js';
 import { Store } from '../src/store.js';
+
+test('file-backed secrets accept a trailing newline and fail closed on bad configuration', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fairslot-secret-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'test-key');
+  assert.equal(readSecret('TEST', {}), undefined);
+  assert.equal(readSecret('TEST', { TEST: 'direct' }), 'direct');
+  assert.throws(() => readSecret('TEST', { TEST_FILE: file }), { code: 'ENOENT' });
+  writeFileSync(file, 'from-file\r\n');
+  assert.equal(readSecret('TEST', { TEST_FILE: file }), 'from-file');
+  assert.throws(() => readSecret('TEST', { TEST_FILE: file, TEST: 'direct' }), /only one/);
+  writeFileSync(file, '  \n');
+  assert.throws(() => readSecret('TEST', { TEST_FILE: file }), /empty/);
+});
+
+test('readiness probes the ledger while liveness remains available during an outage', async (t) => {
+  const store = new Store(':memory:');
+  const server = startCoordinator({ port: 0, store, log: () => {} });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const get = path => fetch(`http://127.0.0.1:${server.address().port}` + path);
+  assert.equal((await get('/ready')).status, 200);
+  await store.close();
+  const response = await get('/ready');
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { status: 'unavailable' });
+  assert.equal((await get('/health')).status, 200);
+});
 
 test('scoped HTTP credentials isolate tenants, operators, and worker leases', async (t) => {
   const operator = issueCredential('operator', 'release-operator');

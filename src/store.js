@@ -26,6 +26,12 @@ export class Ledger {
     return this.closing;
   }
 
+  async ready() {
+    const row = await this.database.transaction(db =>
+      db.one('SELECT id FROM scheduler_state WHERE id = 1'), { readOnly: true });
+    return row?.id === 1;
+  }
+
   addTenant(tenant) {
     return this.database.transaction(async (db) => {
       const { id, name, weight, max_running, quotas = quotaDefaults } = tenant;

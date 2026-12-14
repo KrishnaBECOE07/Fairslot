@@ -1,0 +1,186 @@
+x-app: &app
+  image: fairslot-local:${COMPOSE_PROJECT_NAME:-fairslot}
+  pull_policy: never
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+x-worker: &worker
+  <<: *app
+  command: ["node", "src/worker.js"]
+  stop_grace_period: 75s
+  depends_on:
+    coordinator:
+      condition: service_healthy
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=1m,mode=1777
+  healthcheck:
+    test: ["CMD", "node", "deploy/check.js", "worker"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+    start_period: 10s
+
+x-worker-env: &worker-env
+  FAIRSLOT_URL: http://coordinator:4317
+  FAIRSLOT_SLOTS: "${FAIRSLOT_SLOTS:-1}"
+  FAIRSLOT_WORKER_KEY_FILE: /run/worker/key
+  FAIRSLOT_WORKER_HEALTH_FILE: /tmp/last-contact
+
+services:
+  setup:
+    <<: *app
+    build: .
+    restart: "no"
+    network_mode: none
+    command: ["node", "deploy/init.js"]
+    volumes:
+      - credentials:/setup/state
+      - database-init:/setup/database
+      - coordinator-config:/setup/coordinator
+      - worker-1-key:/setup/worker-1
+      - worker-2-key:/setup/worker-2
+      - worker-3-key:/setup/worker-3
+      - monitor-key:/setup/monitor
+      - grafana-key:/setup/grafana
+
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: fairslot
+      POSTGRES_PASSWORD_FILE: /docker-entrypoint-initdb.d/admin-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Keep PostgreSQL's root-owned image directory from seeding the setup volume.
+      - type: volume
+        source: database-init
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        volume:
+          nocopy: true
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fairslot", "-d", "fairslot"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  coordinator:
+    <<: *app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FAIRSLOT_DATABASE_URL_FILE: /run/coordinator/url
+      FAIRSLOT_CREDENTIALS_FILE: /run/coordinator/credentials.json
+    volumes:
+      - coordinator-config:/run/coordinator:ro
+    ports:
+      - "127.0.0.1:${FAIRSLOT_PORT:-4317}:4317"
+    networks: [default, database]
+    healthcheck:
+      test: ["CMD", "node", "deploy/check.js"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker-1:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      FAIRSLOT_WORKER_ID: worker-1
+    volumes:
+      - worker-1-key:/run/worker:ro
+
+  worker-2:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      FAIRSLOT_WORKER_ID: worker-2
+    volumes:
+      - worker-2-key:/run/worker:ro
+
+  worker-3:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      FAIRSLOT_WORKER_ID: worker-3
+    volumes:
+      - worker-3-key:/run/worker:ro
+
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    restart: unless-stopped
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - monitor-key:/run/monitor:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    profiles: [monitoring]
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/grafana/password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - grafana-key:/run/grafana:ro
+      - grafana-data:/var/lib/grafana
+      - ./deploy/grafana/datasource.yml:/etc/grafana/provisioning/datasources/fairslot.yml:ro
+      - ./deploy/grafana/provider.yml:/etc/grafana/provisioning/dashboards/fairslot.yml:ro
+      - ./deploy/grafana/fairslot.json:/var/lib/fairslot/fairslot.json:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  credentials:
+  database-init:
+  coordinator-config:
+  worker-1-key:
+  worker-2-key:
+  worker-3-key:
+  monitor-key:
+  grafana-key:
+  pgdata:
+  prometheus-data:
+  grafana-data:

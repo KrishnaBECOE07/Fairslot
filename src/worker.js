@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { executeJob, loadHandlers } from './handlers.js';
+import { readSecret } from './auth.js';
 import { createLogger, errorFields } from './logging.js';
 import { identifier, integer } from './validation.js';
 
@@ -17,10 +19,23 @@ const worker = identifier(process.env.FAIRSLOT_WORKER_ID ??
   `${hostname().replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 20) || 'worker'}-${randomUUID().slice(0, 8)}`, 'worker ID');
 const slots = integer(Number(process.env.FAIRSLOT_SLOTS ?? 1), 1, 64, 'worker slots');
 const headers = { 'Content-Type': 'application/json' };
-const key = process.env.FAIRSLOT_WORKER_KEY ?? process.env.FAIRSLOT_KEY;
+const key = readSecret('FAIRSLOT_WORKER_KEY') ?? process.env.FAIRSLOT_KEY;
 if (key) headers.Authorization = `Bearer ${key}`;
 const handlers = await loadHandlers(process.env.FAIRSLOT_HANDLERS_MODULE);
 const log = createLogger('worker');
+const healthFile = process.env.FAIRSLOT_WORKER_HEALTH_FILE;
+let nextHealthUpdate = 0;
+
+// Idle claims (204) and busy heartbeats both prove coordinator connectivity.
+function recordContact() {
+  if (!healthFile || Date.now() < nextHealthUpdate) return;
+  nextHealthUpdate = Date.now() + 2_000;
+  try {
+    writeFileSync(healthFile, String(Date.now()), { mode: 0o600 });
+  } catch (error) {
+    log('warn', 'health_file_failed', errorFields(error));
+  }
+}
 const shutdown = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown.abort());
 
@@ -31,6 +46,7 @@ async function post(path, body, timeout = 3_000, requestId = randomUUID()) {
       method: 'POST', headers: { ...headers, 'X-Request-Id': requestId }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeout),
     });
+    if (response.ok) recordContact();
     if (response.status === 204) return null;
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });

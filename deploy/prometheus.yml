@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: fairslot
+    metrics_path: /metrics
+    authorization:
+      credentials_file: /run/monitor/key
+    static_configs:
+      - targets: ["coordinator:4317"]

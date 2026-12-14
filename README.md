@@ -4,7 +4,7 @@
 
 **A multi-tenant background job engine that keeps small queues moving when one tenant floods the worker pool.** FairSlot uses weighted scheduling, leases work to independent workers, and records why each job was dispatched.
 
-[Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Quick start](#run-locally) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
+[Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Docker quick start](#run-with-docker-compose) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
 
 | FIFO simulation | Live PostgreSQL benchmarks |
 | --- | --- |
@@ -50,7 +50,8 @@ PostgreSQL coordinators share job state, quotas, and scheduling decisions. The o
 | API and workers | Node.js 22.20+, JavaScript ES modules, HTTP/JSON |
 | Storage | PostgreSQL for coordinator replicas, SQLite for local runs |
 | Operator console | HTML, CSS, and browser JavaScript |
-| Monitoring and CI | Prometheus exposition, JSON logs, Node.js test runner, GitHub Actions |
+| Deployment and monitoring | Docker Compose, Prometheus, Grafana, JSON logs |
+| Verification | Node.js test runner, GitHub Actions |
 
 ## Screenshots
 
@@ -59,6 +60,21 @@ PostgreSQL coordinators share job state, quotas, and scheduling decisions. The o
 | [![Operator dashboard showing live queue counts, tenant backlogs, and worker slots](docs/media/operator-dashboard.jpg)](docs/media/operator-dashboard.jpg) | [![Fairness Lab showing dispatch order and simulated p95 queue waits by tenant](docs/media/fairness-lab.jpg)](docs/media/fairness-lab.jpg) |
 
 [Open the job audit screenshot](docs/media/job-audit.jpg) to see a dispatch explanation, a retry, and the replay action.
+
+## Run with Docker Compose
+
+Run the real engine with Docker Desktop in Linux container mode or Docker Engine with Compose v2. The stack builds one Node.js image, initializes local credentials and starts PostgreSQL, a coordinator, three workers and Prometheus. No local Node.js installation or `.env` file is needed.
+
+```sh
+docker compose up --build --wait
+docker compose run --rm --no-deps -T setup node deploy/init.js operator
+```
+
+The second command prints your private local operator key. Paste it into the [operator console](http://127.0.0.1:4317/console) and choose **Run live workload**. On a fresh stack, the 115-job sample finishes with 113 successes and two intentional dead letters. The [landing page](http://127.0.0.1:4317/) still runs the isolated browser simulation.
+
+For an eight-panel dashboard, run `docker compose --profile monitoring up --build --wait`. Open [Grafana](http://127.0.0.1:3000/d/fairslot) as `admin` and get the generated password with `docker compose run --rm --no-deps -T setup node deploy/init.js grafana`. [Prometheus targets](http://127.0.0.1:9090/targets) are available with either configuration.
+
+Stop with `docker compose --profile monitoring down`. Named volumes retain jobs, metrics and credentials. See the [Docker guide](docs/DOCKER.md) for port overrides, health checks, verification and troubleshooting.
 
 ## Run locally
 
@@ -141,6 +157,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4317/api/jobs/$($job.id)"
 
 | Endpoint | Behavior |
 | --- | --- |
+| `GET /health` | Public liveness probe. Returns 200 when the coordinator responds. |
+| `GET /ready` | Public readiness probe. Returns 200 when the scheduler state can be read, or 503 when unavailable. |
 | `POST /api/jobs` | Submit a job. A tenant key supplies its tenant ID automatically. Returns 201 for a new job, 200 for a matching idempotent submission, or 409 if the key was reused with a changed request. |
 | `GET /api/jobs/{id}` | Inspect the job, stored result, and ordered event timeline. |
 | `POST /api/jobs/{id}/cancel` | Operator only. Cancels queued work immediately with 200 and requests cancellation of running work with 202. |
@@ -284,6 +302,7 @@ The table reports medians from three runs per configuration on one Windows machi
 | `FAIRSLOT_PORT` | Coordinator and demo | `4317` |
 | `FAIRSLOT_DB` | Coordinator | `data/fairslot.db` |
 | `FAIRSLOT_DATABASE_URL` | Coordinator | Unset. Set a PostgreSQL URL to use PostgreSQL. |
+| `FAIRSLOT_DATABASE_URL_FILE` | Coordinator | Alternative path to a file containing the PostgreSQL URL. |
 | `FAIRSLOT_LEASE_MS` | Coordinator | `6000` |
 | `FAIRSLOT_AGING_MS` | Coordinator | `30000` |
 | `FAIRSLOT_URL` | Worker | `http://127.0.0.1:4317` |
@@ -292,6 +311,8 @@ The table reports medians from three runs per configuration on one Windows machi
 | `FAIRSLOT_SLOTS` | Worker | `1` |
 | `FAIRSLOT_CREDENTIALS_FILE` | Coordinator | Unset. JSON file containing scoped credential digests. Required for a non-loopback bind. |
 | `FAIRSLOT_WORKER_KEY` | Worker | Unset. Use the secret for the worker's configured identity. |
+| `FAIRSLOT_WORKER_KEY_FILE` | Worker | Alternative path to a file containing the worker key. |
+| `FAIRSLOT_WORKER_HEALTH_FILE` | Worker | Optional writable timestamp file used by the Compose worker health check. |
 | `FAIRSLOT_PUBLIC_ORIGIN` | Coordinator | Unset. Configure the exact browser origin when forwarding HTTPS through a proxy. |
 | `FAIRSLOT_HANDLERS_MODULE` | Coordinator and worker | Unset. Path to a trusted module that registers extra kinds. |
 | `FAIRSLOT_KEY` | Coordinator and worker | Optional legacy shared API bearer key for loopback mode. |

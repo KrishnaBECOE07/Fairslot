@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
-import { loadCredentials, makeAuthenticator, requireRole } from './auth.js';
+import { loadCredentials, makeAuthenticator, readSecret, requireRole } from './auth.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
 import { createLogger, errorFields, requestId } from './logging.js';
 import { prometheusMetrics } from './metrics.js';
@@ -100,6 +100,11 @@ export function makeServer(store, {
       if (method === 'GET' && pathname === '/health') {
         context.route = '/health';
         return json(response, 200, { status: 'ok' });
+      }
+      if (method === 'GET' && pathname === '/ready') {
+        context.route = '/ready';
+        const ready = await store.ready().catch(() => false);
+        return json(response, ready ? 200 : 503, { status: ready ? 'ready' : 'unavailable' });
       }
       const principal = authenticate(request.headers.authorization);
       context.role = principal.role;
@@ -307,9 +312,10 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     leaseMs: integer(Number(process.env.FAIRSLOT_LEASE_MS ?? 6_000), 900, 300_000, 'FAIRSLOT_LEASE_MS'),
     agingMs: integer(Number(process.env.FAIRSLOT_AGING_MS ?? 30_000), 0, 3_600_000, 'FAIRSLOT_AGING_MS'),
   };
-  if (process.env.FAIRSLOT_DATABASE_URL) {
+  const databaseUrl = readSecret('FAIRSLOT_DATABASE_URL');
+  if (databaseUrl) {
     const { openPostgresStore } = await import('./postgres.js');
-    config.store = await openPostgresStore(process.env.FAIRSLOT_DATABASE_URL, config);
+    config.store = await openPostgresStore(databaseUrl, config);
   }
   const server = startCoordinator(config);
   server.once('listening', () => {

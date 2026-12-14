@@ -16,6 +16,7 @@
     "benchmark:postgres": "node scripts/postgres-benchmark.js",
     "test": "node --test",
     "test:integration": "node --test scripts/integration.js",
+    "test:compose": "node scripts/compose-smoke.js",
     "test:postgres": "node --test test/engine.test.js scripts/postgres-integration.js"
   },
   "optionalDependencies": {
