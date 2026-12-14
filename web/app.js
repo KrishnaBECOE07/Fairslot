@@ -106,6 +106,10 @@ function emptyRow(message, columns) {
 }
 
 function renderTenants(tenants) {
+  if (!tenants.length) {
+    byId('tenant-rows').replaceChildren(emptyRow('Create a tenant through the API to start accepting jobs.', 5));
+    return;
+  }
   const max = Math.max(1, ...tenants.map((tenant) => tenant.queued));
   byId('tenant-rows').replaceChildren(...tenants.map((tenant) => {
     tenantNames.set(tenant.id, tenant.name);
@@ -349,7 +353,21 @@ byId('access-form').addEventListener('submit', async (event) => {
 });
 byId('lock-console').addEventListener('click', () => lockConsole());
 
-byId('job-filter').addEventListener('change', refreshDashboard);
+const jobFilter = byId('job-filter');
+const totals = document.querySelectorAll('.stat[data-filter]');
+function filterJobs() {
+  for (const card of totals) card.setAttribute('aria-pressed', String(card.dataset.filter === jobFilter.value));
+  void refreshDashboard();
+}
+jobFilter.addEventListener('change', filterJobs);
+for (const card of totals) {
+  card.addEventListener('click', () => {
+    jobFilter.value = jobFilter.value === card.dataset.filter ? '' : card.dataset.filter;
+    filterJobs();
+    jobFilter.focus({ preventScroll: true });
+    byId('recent-jobs').scrollIntoView({ block: 'start' });
+  });
+}
 byId('job-rows').addEventListener('click', (event) => {
   const button = event.target.closest('[data-job-id]');
   if (button) void inspectJob(button.dataset.jobId);

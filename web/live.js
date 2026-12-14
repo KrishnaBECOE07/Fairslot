@@ -88,7 +88,7 @@ export function liveView({ request, lockConsole, connection }) {
   return {
     open() {
       visible = true;
-      render ??= mountCharts(root);
+      render ??= mountCharts(root, slider);
       status.textContent = 'Connecting…';
       toggle.disabled = !samples.length;
       slider.disabled = true;

@@ -6,17 +6,19 @@
 
 [Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Docker quick start](#run-with-docker-compose) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification) · [Production deployment](docs/PRODUCTION.md)
 
+[![FairSlot scheduler overview and local PostgreSQL benchmark results](docs/media/overview.jpg)](https://krishnabecoe07.github.io/Fairslot/)
+
 | FIFO simulation | Live PostgreSQL benchmarks |
 | --- | --- |
 | **101,000 simulated jobs.** Smaller tenants' p95 queue wait fell from about 105 minutes under FIFO to 47–91 seconds. | **10,560 completed jobs across 21 runs.** Mixed-cost service shares stayed within 0.65 percentage points of the configured weights while all tenants were eligible. |
 
 ## Demo
 
-**[Try the browser sandbox](https://krishnabecoe07.github.io/Fairslot/demo/)**. Select **Run workload**, then **Simulate crash**. Follow the selected job from the failed worker to the replacement in its event history.
+**[Try the browser sandbox](https://krishnabecoe07.github.io/Fairslot/demo/)**. Select **Run workload**, then **Simulate crash**. Watch the recovery timeline mark lease expiry, reassignment and the successful retry.
 
 **[Compare four schedulers in the Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/)**. Start with **Mixed costs** and switch to **Service shares**. Northstar and Lumen have the same weight, but a Northstar job costs eight times as much. See how each policy divides the work, then change the estimates and rerun.
 
-**[Replay real worker metrics](https://krishnabecoe07.github.io/Fairslot/performance/)**. Follow a recorded PostgreSQL run from a 115-job burst to an isolated recovery drill. Drag the timeline to compare queue wait, throughput, worker utilization and lock contention at the same instant.
+**[Replay real worker metrics](https://krishnabecoe07.github.io/Fairslot/performance/)**. Follow a recorded PostgreSQL run from a 115-job burst to an isolated recovery drill. Select a point on any chart to compare queue wait, throughput, worker utilization and lock contention at the same instant.
 
 The public demo runs the scheduler’s tenant selection and service accounting in your browser. It simulates workers and leases on a virtual clock. Each tab has its own data, makes no API calls and requires no key. The recording below shows the local operator console with real worker processes.
 
@@ -275,7 +277,7 @@ npx playwright install chromium --only-shell
 npm run test:e2e
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) saves LCOV results and enforces 85% line coverage for source modules exercised by the unit tests. The Chromium suite uses an in-memory coordinator and tests worker recovery, custom scheduling comparisons, the recorded metrics timeline and the operator replay audit trail. The container checks restore a PostgreSQL backup, interrupt the database, verify recovery and run the production template on an isolated network.
+[GitHub Actions](.github/workflows/ci.yml) saves LCOV results and enforces 85% line coverage for source modules exercised by the unit tests. The Chromium suite uses an in-memory coordinator to check phone layouts, reduced motion, worker recovery, workload comparisons, interactive charts, status filters and the operator replay audit trail. The container checks restore a PostgreSQL backup, interrupt the database, verify recovery and run the production template on an isolated network.
 
 The integration tests kill an active worker, verify that a replacement recovers the job, and reopen the coordinator to check the persisted outcome. The automated suite also covers role boundaries, malformed requests, quota enforcement, idempotency, competing claims, cancellation, replay, weighted service, and bounded retries under a failing workload. GitHub Actions runs the SQLite and PostgreSQL suites and a smaller version of the benchmark matrix.
 

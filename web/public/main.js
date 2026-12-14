@@ -14,7 +14,9 @@ function node(tag, text, className = '') {
 }
 
 function preview() {
-  const { fifo, fairslot } = simulate();
+  const { fifo, fairslot } = simulate({
+    bulk: Number(el('bulk').value), weights: [Number(el('weight').value), 1, 1, 1],
+  });
   [fifo, fairslot].forEach(({ first_24 }, i) => {
     el('track-' + i).replaceChildren(...first_24.map((id, n) => {
       const segment = node('span', id[0].toUpperCase(), id);
@@ -23,8 +25,8 @@ function preview() {
       return segment;
     }));
   });
-  el('summary').textContent = 'All four tenants start in the first wave with FairSlot. Under FIFO, the first small tenant waits ' +
-    duration(fifo.tenants[1].first_ms) + ' for a slot.';
+  const slots = fairslot.first_24.filter(id => id === 'northstar').length;
+  el('summary').textContent = `Northstar takes ${slots} of 24 slots with FairSlot. All four tenants start immediately. Under FIFO, the first small tenant waits ${duration(fifo.tenants[1].first_ms)}.`;
 }
 
 function initDemo() {
@@ -47,8 +49,19 @@ function initDemo() {
       el('stat' + i).textContent = v;
     });
     const feedback = finished ? 'All 115 jobs completed. ' : '';
+    const steps = el('recovery-steps');
+    steps.hidden = !fault;
     if (fault) {
       const { job, worker, expires, reclaimed, at } = fault;
+      const milestones = [at, time >= expires ? expires : null, reclaimed,
+        job.status === 'succeeded' ? job.finishAt : null];
+      const current = milestones.findLastIndex(tick => tick != null);
+      for (const [index, step] of Array.from(steps.children).entries()) {
+        step.setAttribute('aria-current', index === current ? 'step' : 'false');
+        step.classList.toggle('reached', index <= current);
+        if (!step.lastElementChild) step.append(node('small', ''));
+        step.lastElementChild.textContent = index <= current ? seconds(milestones[index]) : 'Pending';
+      }
       const message = reclaimed ? `Job #${job.id} reclaimed after ${seconds(reclaimed - at)}.${job.status === 'succeeded' ? ' Retry succeeded.' : ''}`
         : job.status === 'leased' ? `Job #${job.id} lease expires in ${seconds(expires - time)}.`
         : job.status === 'backoff' ? 'Lease expired. Waiting for retry.' : 'Retry queued for a free slot.';
@@ -136,12 +149,15 @@ function initDemo() {
 
 if (document.body.dataset.page === 'home') {
   preview();
-  const svg = document.querySelector('.diagram svg');
+  el('bulk').onchange = preview;
+  el('weight').onchange = preview;
+  const svg = document.querySelector('.processor');
   const motion = document.querySelector('.motion');
   function toggle(paused) {
     if (paused) svg.pauseAnimations();
     else svg.unpauseAnimations();
-    motion.textContent = paused ? '▶' : 'Ⅱ';
+    motion.classList.toggle('paused', paused);
+    motion.textContent = '';
     motion.setAttribute('aria-label', paused ? 'Play diagram' : 'Pause diagram');
   }
   toggle(matchMedia('(prefers-reduced-motion: reduce)').matches);

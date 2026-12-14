@@ -13,12 +13,22 @@ test('Pages build is self-contained under a project subpath and excludes operato
   assert.deepEqual([...files.keys()].sort(), [
     'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'performance/index.html',
     'src/lab.js', 'src/policy.js', 'src/scenario.js', 'web/public/charts.css', 'web/public/charts.js',
+    'web/public/geist-LICENSE.txt', 'web/public/geist.woff2',
     'web/public/lab-worker.js', 'web/public/lab.css', 'web/public/lab.js',
-    'web/public/main.js', 'web/public/mark.svg', 'web/public/recording.js', 'web/public/replay.js',
-    'web/public/sandbox.js', 'web/public/theme.css',
+    'web/public/main.js', 'web/public/mark.svg', 'web/public/preview.jpg', 'web/public/recording.js', 'web/public/replay.js',
+    'web/public/sandbox.js', 'web/public/theme.css', 'web/public/ui.css',
   ]);
   for (const [name, body] of files) {
+    if (name.endsWith('.jpg')) {
+      assert.equal(body.readUInt16BE(0), 0xffd8);
+      continue;
+    }
+    if (name.endsWith('.woff2')) {
+      assert.equal(body.subarray(0, 4).toString(), 'wOF2');
+      continue;
+    }
     const source = body.toString();
+    if (name.endsWith('.html')) assert.match(source, /property="og:image" content="https:.*preview\.jpg"/);
     assert.doesNotMatch(source, /\/api\/|href="\/console|FAIRSLOT_|\bfetch\(/);
     for (const [, ref] of source.matchAll(/(?:href="|src="|from ')([^"']+)["']/g)) {
       if (ref.startsWith('https://github.com/') || ref.startsWith('#')) continue;

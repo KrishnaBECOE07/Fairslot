@@ -46,7 +46,7 @@ const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const fmt = value => number.format(value);
 const ms = value => value >= 1000 ? fmt(value / 1000) + ' s' : fmt(value) + ' ms';
 const rate = n => fmt(n) + '/s';
-const colors = ['#69d6b1', '#85b7ff', '#ffb966', '#c2a2ff', '#fa928a'];
+const colors = ['#5cdac1', '#80baff', '#ffb376', '#b09aff', '#ff969d'];
 const graphs = [
   ['Job throughput', 'Successful completions per second', rate, [['succeeded', 'Succeeded', 0]]],
   ['Queue depth', 'Queued includes delayed jobs', fmt, [['queued', 'Queued', 1], ['running', 'Running', 0]]],
@@ -88,14 +88,30 @@ function plot(card, points, index, graph, limits, clock) {
   const paths = [];
   lines.forEach(([key, , color], n) => {
     card.querySelectorAll('strong')[n].textContent = text(current[key]);
-    let path = '', connected = false;
+    let path = '', area = '', connected = false, lastX;
+    const closeArea = () => {
+      if (connected) area += 'L' + lastX + ' 100Z';
+      connected = false;
+    };
     for (const p of points) {
       const v = p[key];
-      if (v == null) { connected = false; continue; }
+      if (v == null || p.gap) closeArea();
+      if (v == null) continue;
       const y = 100 - 96 * (v === Infinity ? limits.at(-1) : v) / (peak || 1);
       // A small horizontal stroke keeps isolated observations visible.
-      path += (connected && !p.gap ? 'L' : 'M') + x(p.at).toFixed(1) + ' ' + y.toFixed(1) + 'h0.1';
+      lastX = x(p.at).toFixed(1);
+      const point = lastX + ' ' + y.toFixed(1);
+      path += (connected ? 'L' : 'M') + point + 'h0.1';
+      if (lines.length === 1) area += (connected ? 'L' : 'M' + lastX + ' 100L') + point;
       connected = true;
+    }
+    if (lines.length === 1) {
+      closeArea();
+      const id = 'shade-' + key;
+      paths.push(`<defs><linearGradient id="${id}" x2="0" y2="1">
+        <stop stop-color="${colors[color]}" stop-opacity=".28"/>
+        <stop offset="1" stop-color="${colors[color]}" stop-opacity=".02"/>
+        </linearGradient></defs><path class="area" fill="url(#${id})" d="${area}"/>`);
     }
     // A dashed overlay leaves both colors visible when two series coincide.
     const dash = n === 1 ? '9 5' : n === 2 ? '2 6' : 'none';
@@ -129,7 +145,7 @@ function distribution(node, first, selected) {
   }));
 }
 
-export function mountCharts(root, replay = false) {
+export function mountCharts(root, slider, replay = false) {
   const clock = replay ? elapsed : at => time.format(at);
   root.classList.add('perf');
   root.innerHTML = `<div class="perf-summary">${['Succeeded','Retries','Dead letters','Leased slots'].map(title =>
@@ -143,12 +159,28 @@ export function mountCharts(root, replay = false) {
     </article>`).join('')}
     <article><h2>Tenant service share</h2><p>Estimated cost dispatched since the start of this window</p><div class="perf-share"></div></article></div>
     <p class="perf-foot">Counters show totals at the selected time. Rates and percentiles use about five seconds of recent activity. A dash means no observation. Duration charts show histogram bucket limits.</p>`;
+  // Use the same accessible slider for keyboard, touch and plot selections.
+  let visible = [];
+  for (const chart of root.querySelectorAll('.perf-plot')) {
+    chart.title = 'Select a time to inspect all charts';
+    chart.onclick = (event) => {
+      if (slider.disabled || !visible.length) return;
+      const { left, width } = chart.getBoundingClientRect();
+      const offset = (event.clientX - left) / width;
+      const target = visible[0].at + offset * (visible.at(-1).at - visible[0].at);
+      const nearest = visible.reduce((best, sample, i) =>
+        Math.abs(sample.at - target) < Math.abs(visible[best].at - target) ? i : best, 0);
+      slider.value = Number(slider.min) + nearest;
+      slider.dispatchEvent(new Event('input'));
+    };
+  }
   const cards = root.querySelectorAll('article');
   const totals = root.querySelectorAll('.perf-summary strong');
   graphs.forEach(([, , , lines], i) => lines.forEach(([, , color], j) => {
     cards[i].querySelectorAll('strong')[j].style.color = colors[color];
   }));
   return (samples, points, index, bounds) => {
+    visible = samples;
     const s = samples[index];
     cards[5].querySelector('p').textContent = `Total expirations ${fmt(s.lease_expirations)} · Reclaims ${fmt(s.lease_reclaims)} · Rates below`;
     [fmt(s.succeeded), fmt(s.retries), fmt(s.dead_lettered), s.busy + ' / ' + s.capacity]

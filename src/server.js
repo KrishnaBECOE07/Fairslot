@@ -130,7 +130,7 @@ export function makeServer(store, {
         return response.end();
       }
       if (method === 'GET' && demoFiles.has(pathname) &&
-          (!production || /\.(?:js|css|svg)$/.test(pathname))) {
+          (!production || /\.(?:js|css|svg|woff2)$/.test(pathname))) {
         context.route = pathname;
         const { body, type } = demoFiles.get(pathname);
         response.writeHead(200, { 'Content-Type': type });

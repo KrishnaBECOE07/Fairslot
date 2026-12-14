@@ -3,9 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111518">
+  <meta name="theme-color" content="#090a11">
   <meta name="description" content="Inspect the FairSlot distributed job queue and compare tenant queue wait against FIFO.">
   <title>FairSlot · Operator console</title>
+  <link rel="icon" href="/web/public/mark.svg">
+  <link rel="preload" as="font" type="font/woff2" href="/web/public/geist.woff2" crossorigin>
+  <link rel="stylesheet" href="/web/public/ui.css">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/web/public/lab.css">
   <link rel="stylesheet" href="/web/public/charts.css">
@@ -14,7 +17,7 @@
 <body>
   <header class="topbar">
     <div class="frame header-inner">
-      <a class="brand" href="#overview" aria-label="FairSlot overview"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>FairSlot</a>
+      <a class="brand" href="#overview" aria-label="FairSlot overview"><img src="/web/public/mark.svg" alt="" width="32" height="32">FairSlot</a>
       <nav aria-label="Console">
         <a href="#overview" id="nav-overview" aria-current="page">Overview</a>
         <a href="#metrics" id="nav-metrics">Metrics</a>
@@ -28,10 +31,12 @@
 
   <section class="frame" id="console-access" aria-labelledby="access-heading" hidden>
     <form class="panel access-panel" id="access-form">
+      <p class="eyebrow">Operator access</p>
       <h1 id="access-heading">Unlock the console</h1>
+      <p class="lede">Use your operator key to monitor queues, inspect jobs and manage recovery. Reloading locks the console.</p>
       <label for="operator-key">Operator API key</label>
       <div class="access-controls">
-        <input id="operator-key" type="password" autocomplete="off" spellcheck="false" required>
+        <input id="operator-key" type="password" placeholder="fs_…" autocomplete="off" spellcheck="false" required>
         <button class="button primary" type="submit">Unlock</button>
       </div>
       <p class="inline-status" id="access-status" role="status"></p>
@@ -43,7 +48,7 @@
       <div class="page-head">
         <div>
           <p class="eyebrow">Operator console</p>
-          <h1 id="overview-heading">Queue overview<span>.</span></h1>
+          <h1 id="overview-heading">Queue overview</h1>
           <p class="lede">Monitor tenant backlogs, worker activity, and job outcomes.</p>
         </div>
         <div class="overview-actions">
@@ -51,12 +56,22 @@
           <button class="button primary" id="seed" type="button" data-demo><span aria-hidden="true">▶</span> Run live workload</button>
         </div>
       </div>
-      <div class="summary" aria-label="Queue totals">
-        <article class="stat"><div class="stat-label"><i class="mark queued"></i> Queued</div><strong id="count-queued">—</strong><p id="queue-subtitle">Ready and scheduled jobs</p></article>
-        <article class="stat"><div class="stat-label"><i class="mark running"></i> Running</div><strong id="count-running">—</strong><p>Jobs with active leases</p></article>
-        <article class="stat"><div class="stat-label"><i class="mark succeeded"></i> Succeeded</div><strong id="count-succeeded">—</strong><p>Completed jobs</p></article>
-        <article class="stat"><div class="stat-label"><i class="mark dead"></i> Dead letter</div><strong id="count-dead_letter">—</strong><p>Jobs that need review</p></article>
-        <article class="stat"><div class="stat-label"><i class="mark cancelled"></i> Cancelled</div><strong id="count-cancelled">—</strong><p>Jobs stopped by an operator</p></article>
+      <div class="summary" role="group" aria-label="Queue totals">
+        <button type="button" class="stat" data-filter="queued" aria-pressed="false" aria-controls="recent-jobs">
+          <span class="stat-label"><i class="mark queued"></i> Queued</span><strong id="count-queued">—</strong><span class="stat-description" id="queue-subtitle">Ready and scheduled jobs</span>
+        </button>
+        <button type="button" class="stat" data-filter="running" aria-pressed="false" aria-controls="recent-jobs">
+          <span class="stat-label"><i class="mark running"></i> Running</span><strong id="count-running">—</strong><span class="stat-description">Jobs with active leases</span>
+        </button>
+        <button type="button" class="stat" data-filter="succeeded" aria-pressed="false" aria-controls="recent-jobs">
+          <span class="stat-label"><i class="mark succeeded"></i> Succeeded</span><strong id="count-succeeded">—</strong><span class="stat-description">Completed jobs</span>
+        </button>
+        <button type="button" class="stat" data-filter="dead_letter" aria-pressed="false" aria-controls="recent-jobs">
+          <span class="stat-label"><i class="mark dead"></i> Dead letter</span><strong id="count-dead_letter">—</strong><span class="stat-description">Jobs that need review</span>
+        </button>
+        <button type="button" class="stat" data-filter="cancelled" aria-pressed="false" aria-controls="recent-jobs">
+          <span class="stat-label"><i class="mark cancelled"></i> Cancelled</span><strong id="count-cancelled">—</strong><span class="stat-description">Jobs stopped by an operator</span>
+        </button>
       </div>
 
       <div class="overview-grid">
@@ -77,7 +92,7 @@
         </section>
       </div>
 
-      <section class="panel recent">
+      <section id="recent-jobs" class="panel recent">
         <div class="panel-head">
           <div><h2>Recent jobs</h2><p>Open a job to see its dispatch decision and attempt history.</p></div>
           <label class="filter"><span class="sr-only">Filter by status</span><select id="job-filter"><option value="">All statuses</option><option value="queued">Queued</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="dead_letter">Dead letter</option><option value="cancelled">Cancelled</option></select></label>
@@ -94,8 +109,8 @@
 
     <section id="metrics" aria-labelledby="metrics-heading" hidden>
       <div class="page-head">
-        <div><p class="eyebrow">Operator console</p><h1 id="metrics-heading">Live metrics<span>.</span></h1>
-          <p class="lede">Samples every second while visible. Drag the timeline to inspect a snapshot.</p></div>
+        <div><p class="eyebrow">Operator console</p><h1 id="metrics-heading">Live metrics</h1>
+          <p class="lede">Samples every second while visible. Select a point on any chart to pause and inspect.</p></div>
         <div class="overview-actions">
           <a class="button secondary" href="#recovery">Worker recovery ↗</a>
           <button class="button primary" id="metrics-seed" data-demo>▶ Run live workload</button>
@@ -116,7 +131,7 @@
       <div class="page-head">
         <div>
           <p class="eyebrow">Operator console</p>
-          <h1 id="recovery-heading">Worker recovery<span>.</span></h1>
+          <h1 id="recovery-heading">Worker recovery</h1>
           <p class="lede" id="drill-description">Follow a job through lease expiry, retry and reassignment.</p>
         </div>
         <button class="button primary" id="drill" type="button" hidden>Run recovery drill</button>
@@ -173,7 +188,7 @@
 
     <section id="lab" aria-labelledby="lab-heading" hidden>
       <div class="page-head">
-        <div><p class="eyebrow">Scheduler comparison</p><h1 id="lab-heading">Fairness Lab<span>.</span></h1>
+        <div><p class="eyebrow">Scheduler comparison</p><h1 id="lab-heading">Fairness Lab</h1>
         <p class="lede">Simulate four scheduling policies in your browser. Live queues stay unchanged.</p></div>
       </div>
       <div id="fairness-lab"></div>

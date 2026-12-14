@@ -1,9 +1,9 @@
 import { elapsed, measurement, mountCharts } from './charts.js';
 import { recording, samples } from './recording.js';
 
-const plot = mountCharts(document.getElementById('recorded-charts'), true);
 const play = document.getElementById('replay-play');
 const scrub = document.getElementById('replay-seek');
+const plot = mountCharts(document.getElementById('recorded-charts'), scrub, true);
 const phase = document.getElementById('replay-phase');
 const points = samples.map((_, i) => measurement(samples, i, recording));
 const last = samples.length - 1;

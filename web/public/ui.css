@@ -1,0 +1,76 @@
+/* Geist Variable Latin, Fontsource 5.3.1. See geist-LICENSE.txt. */
+@font-face {
+  font-family: Geist;
+  src: url('./geist.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --background: #090a11;
+  --surface: #11131f;
+  --surface-raised: #1a1c2b;
+  --line: #292b3c;
+  --ink: #f6f6fc;
+  --muted: #acafc5;
+  --faint: #9599b2;
+  --accent: #b09aff;
+  --mint: #5cdac1;
+  --red: #ff969d;
+  --blue: #80baff;
+  --coral: #ffb376;
+  --violet: #987bff;
+  --primary: linear-gradient(180deg,#8564fa,#6844e0);
+  --sans: Geist, "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font: 16px/1.55 var(--sans);
+  color: var(--ink);
+  background: var(--background);
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+::selection { background: #6c46c5; color: white }
+body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse 950px 400px at 45% 0, #4934af19, transparent) }
+a { text-decoration: none; color: inherit }
+button, select { cursor: pointer }
+button, input, select { font: inherit; color: inherit }
+a, button, select { transition: background-color .18s, color .18s, border-color .18s, box-shadow .18s, transform .18s }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+button:disabled, select:disabled { opacity: .58; cursor: default }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 23px; font-weight: 660; letter-spacing: -.045em }
+.brand img { width: 32px; height: 32px }
+nav a { position: relative; color: var(--muted); font-size: 14px; font-weight: 500; white-space: nowrap }
+nav a:hover, nav a[aria-current] { color: var(--ink) }
+nav a[aria-current]::after {
+  content: ""; position: absolute; inset: auto 0 -1px; height: 2px;
+  background: var(--violet); box-shadow: 0 -4px 14px #9b7aff66;
+}
+.eyebrow { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; color: var(--accent);
+  font: 600 11px/1.5 var(--mono); letter-spacing: .13em; text-transform: uppercase }
+.eyebrow::before { content: ""; width: 7px; height: 7px; margin-left: 4px; border-radius: 100%;
+  background: #b298ff; box-shadow: 0 0 0 4px #ac89ff1a,0 0 14px #9b7aff80 }
+.button, button, input, select {
+  border: 1px solid #333546; border-radius: 9px; background: var(--surface-raised);
+  padding: 10px 16px; font: 540 14px/1.5 var(--sans);
+}
+.button, button { display: inline-flex; align-items: center; justify-content: center; gap: 10px }
+button:enabled:hover, .button:hover { background-color: #242637; color: white; border-color: #55596f }
+.primary, .fl .fl-run {
+  color: white; background: var(--primary); border-color: #957aff;
+  box-shadow: inset 0 1px #ffffff25,0 2px 5px #0004,0 4px 22px #744bfe20;
+}
+.primary:enabled:hover, a.primary:hover, .fl .fl-run:enabled:hover {
+  background: linear-gradient(180deg,#9577ff,#714ee5); border-color: #baa7ff;
+  box-shadow: 0 3px 24px #8967ff4d; transform: translateY(-1px);
+}
+button:enabled:active, .button:active { transform: translateY(1px) }
+input:not([type=range]),select { background: #0d0e19; padding: 8px 10px; font-weight: 460; max-width: 100% }
+select:hover { border-color: #656286 }
+input[type=range] { accent-color: var(--violet) }
+table { font-variant-numeric: tabular-nums }
+dialog { box-shadow: 0 24px 100px #02010a99 }
+dialog::backdrop { background: #02030abb; backdrop-filter: blur(6px) }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important }
+}
