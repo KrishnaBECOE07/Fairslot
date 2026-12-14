@@ -11,6 +11,7 @@
     "worker": "node src/worker.js",
     "key:generate": "node scripts/generate-key.js",
     "demo": "node scripts/demo.js",
+    "build:demo": "node scripts/build-demo.js",
     "benchmark": "node scripts/benchmark.js",
     "benchmark:postgres": "node scripts/postgres-benchmark.js",
     "test": "node --test",

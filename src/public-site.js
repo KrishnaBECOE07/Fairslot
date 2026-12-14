@@ -1,0 +1,34 @@
+import { readFileSync } from 'node:fs';
+import { renderPage, routes } from '../web/public/pages.js';
+
+// Only these browser modules and generated pages may reach the public host.
+const assets = [
+  'web/public/main.js', 'web/public/sandbox.js', 'web/public/theme.css',
+  'web/public/mark.svg', 'src/policy.js', 'src/scenario.js',
+];
+const types = { css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', html: 'text/html' };
+
+export function publicSite({ local = false } = {}) {
+  const files = new Map();
+  for (const path of assets) files.set(path, readFileSync(new URL('../' + path, import.meta.url)));
+  for (const page of Object.keys(routes)) {
+    const home = page === 'home';
+    files.set(home ? 'index.html' : page + '/index.html', renderPage(page, home ? './' : '../', local));
+  }
+  return files;
+}
+
+export function publicRoutes() {
+  const paths = new Map();
+  for (const [path, body] of publicSite({ local: true })) {
+    const mime = types[path.split('.').at(-1)];
+    const entry = { body, type: mime + '; charset=utf-8' };
+    paths.set('/' + path, entry);
+    if (path.endsWith('index.html')) {
+      const route = '/' + path.slice(0, -'index.html'.length);
+      paths.set(route, entry);
+      if (route !== '/') paths.set(route.slice(0, -1), entry);
+    }
+  }
+  return paths;
+}

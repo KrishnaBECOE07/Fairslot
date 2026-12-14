@@ -45,7 +45,7 @@ if (ready && !closing) {
     launch('src/worker.js', { FAIRSLOT_URL: url, FAIRSLOT_URLS: url,
       FAIRSLOT_WORKER_ID: `worker-0${index}`, FAIRSLOT_SLOTS: '1' });
   }
-  console.log(`Operator console: ${url}\nPress Run live workload to submit a sample batch.`);
+  console.log(`Public demo: ${url}\nOperator console: ${url}/console\nPress Run live workload in the console to submit a sample batch.`);
 } else if (!closing) {
   console.error('The coordinator did not become ready.');
   stop(1);

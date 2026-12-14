@@ -5,12 +5,15 @@ import { loadCredentials, makeAuthenticator, requireRole } from './auth.js';
 import { defaultHandlers, loadHandlers } from './handlers.js';
 import { createLogger, errorFields, requestId } from './logging.js';
 import { prometheusMetrics } from './metrics.js';
+import { publicRoutes } from './public-site.js';
 import { simulate } from './scenario.js';
 import { jobStatuses, Store } from './store.js';
 import { ApiError, identifier, integer, normalizeJob, normalizeQuotas, normalizeTenant, object } from './validation.js';
 
+const demoFiles = publicRoutes();
 const staticFiles = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/console', ['index.html', 'text/html; charset=utf-8']],
+  ['/console/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
@@ -82,6 +85,12 @@ export function makeServer(store, {
       const { pathname } = url;
       const method = request.method;
 
+      if (method === 'GET' && demoFiles.has(pathname)) {
+        context.route = pathname;
+        const { body, type } = demoFiles.get(pathname);
+        response.writeHead(200, { 'Content-Type': type });
+        return response.end(body);
+      }
       if (method === 'GET' && staticFiles.has(pathname)) {
         context.route = pathname;
         const [file, mime] = staticFiles.get(pathname);

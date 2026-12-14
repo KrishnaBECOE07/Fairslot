@@ -4,13 +4,17 @@
 
 **A multi-tenant background job engine that keeps small queues moving when one tenant floods the worker pool.** FairSlot uses weighted scheduling, leases work to independent workers, and records why each job was dispatched.
 
-[Demo](#demo) · [Quick start](#run-locally) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
+[Interactive demo](https://krishnabecoe07.github.io/Fairslot/) · [Sandbox](https://krishnabecoe07.github.io/Fairslot/demo/) · [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/) · [Quick start](#run-locally) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Verification](#testing-and-verification)
 
 | FIFO simulation | Live PostgreSQL benchmarks |
 | --- | --- |
 | **101,000 simulated jobs.** Smaller tenants' p95 queue wait fell from about 105 minutes under FIFO to 47–91 seconds. | **10,560 completed jobs across 21 runs.** Mixed-cost service shares stayed within 0.65 percentage points of the configured weights while all tenants were eligible. |
 
 ## Demo
+
+**[Try the browser sandbox](https://krishnabecoe07.github.io/Fairslot/demo/)**. Select **Run workload**, then **Simulate crash**. Follow the selected job from the failed worker to the replacement in its event history. In the [Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/), increase Lumen’s weight and compare its p95 queue wait with FIFO.
+
+The public demo runs the scheduler’s tenant selection and service accounting in your browser. It simulates workers and leases on a virtual clock. Each tab has its own data, makes no API calls and requires no key. The recording below shows the local operator console with real worker processes.
 
 [![24-second FairSlot demo showing a live queue, job retries and replay, and a simulated FIFO comparison](docs/media/fairslot-demo.gif)](docs/media/fairslot-demo.gif)
 
@@ -64,7 +68,9 @@ Requires Node.js 22.20 or newer. The default demo uses built-in Node.js modules 
 npm run demo
 ```
 
-Open [the operator console](http://127.0.0.1:4317). Select **Run live workload** to submit 115 jobs across four tenants. The demo starts one coordinator and three independent worker processes. The sample includes transient and exhausted failures.
+Open [the operator console](http://127.0.0.1:4317/console). Select **Run live workload** to submit 115 jobs across four tenants. The demo starts one coordinator and three independent worker processes. The sample includes transient and exhausted failures.
+
+The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. The [Pages workflow](.github/workflows/pages.yml) tests and publishes these files from `main`. The operator console and database stay on the coordinator.
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
 - **Fairness Lab** compares global FIFO against FairSlot using the same input jobs and worker slots. Change the bulk backlog or worker count and rerun the comparison.

@@ -1,0 +1,170 @@
+:root {
+  color-scheme: dark;
+  --bg: #101416;
+  --panel: #171c1f;
+  --line: #30383c;
+  --ink: #f5f4ee;
+  --muted: #adb7bc;
+  --gold: #ffbc63;
+  --mint: #69dbb3;
+  --mono: 'Cascadia Mono', Consolas, monospace;
+  font: 16px/1.55 "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+* { box-sizing: border-box }
+body, h1, h2, p, figure, ol { margin: 0 }
+a { color: inherit; text-decoration: none }
+a:hover, .textlink, em { color: var(--gold); font-style: normal }
+a.textlink:hover, footer a:not(.brand):hover { text-decoration: underline }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px }
+button, .button, input, select, .github {
+  border: 1px solid #394145; border-radius: 8px; background: #1b2124; color: inherit;
+  padding: 10px 16px; font: 610 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+button, .button, .github { display: inline-flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer }
+button:enabled:hover, .button:hover, .github:hover { background: #2c3336; color: white; border-color: #586167 }
+button:disabled, select:disabled { opacity: .55; cursor: default }
+.primary { background: var(--gold); color: #211b13; border-color: var(--gold) }
+.primary:enabled:hover, .primary:hover { background: #ffd291; color: #211b13; border-color: #ffd291 }
+.frame { width: min(1176px, 89%); margin: auto }
+header { border-bottom: 1px solid var(--line) }
+header .frame, nav, footer, .brand, .actions, .split, .legend, .control, .line { display: flex; align-items: center }
+header .frame { height: 76px; gap: 60px }
+.brand { gap: 10px; font-size: 23px; letter-spacing: -.055em; font-weight: 710 }
+.github { margin-left: auto; padding: 7px 13px; background: none; font-size: 13px }
+nav { gap: 32px; font-size: 14px; font-weight: 550; color: var(--muted) }
+nav a[aria-current] { color: var(--gold) }
+.hero { display: grid; grid-template-columns: 1fr 1.09fr; align-items: center; gap: 4%; padding: clamp(60px,6vw,96px) 0 }
+.eyebrow, .caption { color: var(--gold); font: 600 11px/1.5 var(--mono); letter-spacing: .125em; text-transform: uppercase }
+.eyebrow { display: flex; align-items: center; gap: 10px; margin-bottom: 13px }
+.eyebrow::before { content:""; width: 22px; height: 2px; background: currentColor }
+h1, h2 { font-weight: 710; letter-spacing: -.05em; line-height: 1.1; text-wrap: balance }
+h1 { font-size: clamp(44px,4.4vw,60px); margin-bottom: 16px }
+.hero h1 { font-size: clamp(46px,5.05vw,70px); line-height: 1.055; letter-spacing: -.06em; margin: 20px 0 22px }
+h2 { font-size: clamp(26px,2.5vw,36px) }
+p, small, label, .numbers, .metrics, footer, #events { color: var(--muted) }
+.intro, .heading p:not(.eyebrow) { font-size: clamp(16px,1.3vw,18px); max-width: 46em; line-height: 1.65 }
+.intro { max-width: 28em }
+.actions { flex-wrap: wrap; gap: 12px }
+.hero .actions { margin-top: 30px }
+.hero .button { min-height: 48px; padding: 10px 20px; font-size: 15px }
+.hero .button span { font-size: 21px; line-height: 1 }
+.diagram { position: relative; margin-right: -2%; background: radial-gradient(ellipse at 53% 52%, #ffb85f0d, transparent 66%) }
+.diagram svg { display: block; width: 100% }
+.caption { fill: #aab4bb; font-weight: 400; letter-spacing: .08em }
+.wire { stroke: currentColor; opacity: .48; stroke-width: 1.6; fill: none }
+.pulse { filter: drop-shadow(0 0 4px currentColor) }
+.core { filter: drop-shadow(0 0 18px #ffb03955) }
+.mono, code, pre { font-family: var(--mono) }
+.motion { position: absolute; bottom: 0; right: 3%; padding: 0; width: 32px; height: 32px; color: var(--muted); background: var(--bg); font-size: 12px }
+.northstar { color: var(--gold) }
+.lumen { color: #84b6ff }
+.terrace, .better { color: var(--mint) }
+.orbit { color: #bea4ff }
+.comparison, .evidence { padding: 48px 0; border-top: 1px solid var(--line) }
+.split, .line { justify-content: space-between; gap: 14px }
+.split { align-items: flex-end }
+.textlink { font-size: 14px; font-weight: 620; white-space: nowrap }
+.comparison > p, .evidence > p { margin: 12px 0 22px }
+.comparison .result { margin: 18px 0 0; font-size: 15px }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px; min-width: 0 }
+.panel + .panel, .pair, .pair + .panel { margin-top: 20px }
+.panel h2 { font-size: 22px; margin-bottom: 20px; letter-spacing: -.035em }
+.tracks, .tracks > div, .strip { display: grid; align-items: center }
+.tracks { gap: 12px }
+.tracks > div { grid-template-columns: 86px 1fr; font-size: 14px }
+.strip { grid-template-columns: repeat(24,minmax(0,1fr)); gap: 4px }
+.strip span { display: grid; place-items: center; background: currentColor; border-radius: 4px; height: 32px; font: 600 12px var(--mono); -webkit-text-fill-color: #161b20 }
+.legend { flex-wrap: wrap; margin: 20px 0 0 86px; gap: 8px 24px }
+.tenant { display: inline-flex; align-items: center; gap: 7px; font-size: 13px }
+.tenant i { width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+.numbers, .metrics, .pair, .fields { display: grid; gap: 20px }
+.numbers { grid-template-columns: repeat(3,1fr); margin: 26px 0; font-size: 14px }
+.numbers strong, .metrics strong { display: block; color: var(--ink); font-size: 32px; letter-spacing: -.045em; font-weight: 620; font-variant-numeric: tabular-nums }
+.heading { padding: 54px 0 32px }
+.fields { grid-template-columns: repeat(6,1fr); gap: 14px; margin-bottom: 22px }
+label { font-size: 13px }
+input,select { background: var(--bg); padding: 9px; font-weight: 450; max-width: 100% }
+input { display: block; margin-top: 7px; width: 100%; font-family: var(--mono) }
+.small, .panel p { font-size: 14px; margin: 16px 0 }
+.table { overflow-x: auto; margin-bottom: 16px }
+table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; font-size: 14px; font-variant-numeric: tabular-nums }
+td,th { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line) }
+thead { color: var(--muted); font-size: 13px }
+.control { flex-wrap: wrap; gap: 14px }
+.control .actions { margin-right: auto }
+select { margin-left: 4px }
+#crash:enabled, .offline { color: #ffa69b }
+.metrics { grid-template-columns: repeat(4,1fr); font-size: 14px }
+.pair { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start }
+.pair .panel { margin: 0 }
+.line, #history button { min-height: 44px; font-size: 14px; border-top: 1px solid var(--line) }
+.line b { min-width: 76px }
+.line span, #history span { font: 13px var(--mono) }
+progress { width: 35%; height: 9px; accent-color: currentColor }
+#history { overflow-y: auto; max-height: 286px; scrollbar-width: thin }
+#history button { width: 100%; justify-content: space-between; border-radius: 0; background: transparent; border-width: 1px 0 0; text-transform: capitalize; padding: 8px }
+#history button[aria-pressed=true], #history button:hover { background: #2c3539 }
+#history button:focus-visible { outline-offset: -3px }
+#history:empty::before { content: 'No jobs dispatched yet.'; color: var(--muted) }
+#events { list-style: none; padding: 0; font-size: 14px }
+#events li { display: grid; grid-template-columns: 62px 1fr; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line) }
+#events b { color: var(--gold); font: 13px/1.6 var(--mono) }
+.guide { max-width: 800px }
+.guide section { border-top: 1px solid var(--line); padding: 32px 0 }
+.guide p { margin: 16px 0 }
+pre { padding: 20px; background: var(--panel); border-radius: 10px; overflow: auto; font-size: 14px }
+footer.frame { margin-top: 50px; gap: 22px; font-size: 13px; border-top: 1px solid var(--line); padding: 26px 0 40px; flex-wrap: wrap }
+footer .brand { margin-right: auto; font-size: 18px; color: var(--ink) }
+footer img { width: 24px; height: 24px }
+@media (max-width: 1000px) {
+  .frame { width: 92% }
+  .hero { gap: 2% }
+  .hero .button { font-size: 14px; padding: 10px 14px }
+  .fields { grid-template-columns: repeat(3,1fr) }
+  .panel { padding: 20px }
+  .line { gap: 6px }
+  header .frame { gap: 34px }
+}
+@media (max-width: 800px) {
+  .hero, .pair { grid-template-columns: 1fr; gap: 20px }
+  .hero { padding: 44px 0 30px }
+  .hero h1 { font-size: clamp(40px,9.5vw,62px) }
+  .diagram { width: min(100%,540px); margin: 8px auto 0 }
+  .split { align-items: flex-start; flex-direction: column }
+  .tracks > div { grid-template-columns: 1fr; gap: 6px }
+  .legend { margin-left: 0 }
+  .strip { gap: 2px }
+  .strip span { height: 24px; font-size: 10px }
+  .numbers { grid-template-columns: 1fr }
+  .numbers strong { font-size: 27px }
+  .metrics { grid-template-columns: 1fr 1fr }
+  .metrics strong { font-size: 24px }
+  .heading { padding: 34px 0 24px }
+}
+@media (max-width: 680px) {
+  .frame { width: 90% }
+  header .frame { height: auto; flex-wrap: wrap; gap: 16px; padding: 14px 0 }
+  nav { order: 3; width: 100%; gap: 22px; font-size: 13px }
+  .fields { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .comparison, .evidence { padding: 32px 0 }
+  .panel { padding: 16px }
+  .legend { gap: 6px 12px }
+  .tenant { font-size: 12px }
+  .strip { grid-template-columns: repeat(12,1fr) }
+  .actions { gap: 8px }
+  .hero .button, button { font-size: 13px; padding: 9px 11px }
+  .control .actions { display: grid; grid-template-columns: 1fr 1fr; width: 100% }
+  .line span, #history span { font-size: 11px }
+  #history button { font-size: 12px; padding: 4px }
+  footer.frame { margin-top: 30px; gap: 16px }
+  footer .brand { width: 100% }
+}
+@media (max-width: 380px) {
+  nav { gap: 14px }
+  .hero .button { width: 100% }
+  .control .actions, .fields { grid-template-columns: 1fr }
+  .line b { min-width: 0 }
+  progress { width: 22% }
+}

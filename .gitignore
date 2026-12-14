@@ -2,3 +2,7 @@ data/
 node_modules/
 *.log
 fairslot-credentials.json
+dist/
+.env
+.env.*
+!.env.example
