@@ -78,16 +78,30 @@ try {
     const version = await (await request('/version')).json();
     assert.equal(version.mode, 'production');
     if (process.env.FAIRSLOT_BUILD_SHA) assert.equal(version.revision, process.env.FAIRSLOT_BUILD_SHA);
-    assert.deepEqual((await (await request('/api/dashboard')).json()).tenants, []);
+    const dashboard = await (await request('/api/dashboard')).json();
+    assert.deepEqual(dashboard.tenants, []);
+    assert.equal(dashboard.estimator.mode, process.env.FAIRSLOT_COST_MODE || 'observe');
+    assert.ok(dashboard.workers.some((entry) => entry.id === 'runner' && entry.slots === 1));
+    for (const path of ['/metrics', '/api/dashboard']) {
+      const response = await fetch(base + path, { signal: AbortSignal.timeout(5000) });
+      assert.equal(response.status, 401, path);
+    }
     assert.equal((await request('/api/demo', {})).status, 403);
     assert.equal((await request('/api/tenants', { id: 'test', name: 'Test' })).status, 201);
-    const response = await request('/api/jobs', {
+    const submission = {
       tenant_id: 'test',
       kind: 'echo',
+      idempotency_key: randomUUID(),
       payload: { message: 'smoke' },
-    });
+    };
+    const response = await request('/api/jobs', submission);
     assert.equal(response.status, 201);
     const { id } = await response.json();
+    const duplicate = await request('/api/jobs', submission);
+    assert.equal(duplicate.status, 200);
+    assert.equal((await duplicate.json()).id, id);
+    const conflict = await request('/api/jobs', { ...submission, payload: { message: 'changed' } });
+    assert.equal(conflict.status, 409);
     let job;
     for (let attempt = 0; attempt < 40; attempt++) {
       job = await (await request('/api/jobs/' + id)).json();
@@ -95,6 +109,9 @@ try {
       await sleep(250);
     }
     assert.equal(job.status, 'succeeded');
+    assert.deepEqual(job.result, submission.payload);
+    assert.equal(job.attempts, 1);
+    assert.equal((await (await request('/api/dashboard')).json()).dispatches, 1);
     assert.deepEqual(
       job.events.map((e) => e.event),
       ['submitted', 'claimed', 'succeeded'],

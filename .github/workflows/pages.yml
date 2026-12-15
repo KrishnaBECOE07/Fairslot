@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   build:
+    outputs:
+      manifest: ${{ steps.checksums.outputs.manifest }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,6 +26,15 @@ jobs:
           package-manager-cache: false
       - run: npm run build:demo
       - run: printf '%s' "$GITHUB_SHA" > dist/revision.txt
+      - name: Record checksums for the exact Pages artifact
+        id: checksums
+        working-directory: dist
+        run: |
+          {
+            echo 'manifest<<END'
+            find . -type f -print0 | sort -z | xargs -0 sha256sum
+            echo END
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -42,8 +53,9 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-      - name: Check the deployed revision and public routes
+      - name: Verify the deployed revision and every published file
         env:
+          MANIFEST: ${{ needs.build.outputs.manifest }}
           SITE: ${{ steps.deployment.outputs.page_url }}
         shell: bash
         run: |
@@ -55,8 +67,20 @@ jobs:
             sleep 5
           done
           test "$revision" = "$GITHUB_SHA"
-          for path in '' demo/ lab/ performance/ docs/ web/public/main.js web/public/lab-worker.js web/public/replay.js web/public/cost-lab.js src/cost-study.js src/cost.js; do
-            curl -fsSL --max-time 10 --retry 3 "$base/$path?rev=$GITHUB_SHA" -o "$RUNNER_TEMP/page"
-            test -s "$RUNNER_TEMP/page"
-            if [[ "$path" != *.js ]]; then grep -q '<title>FairSlot' "$RUNNER_TEMP/page"; fi
-          done
+          test -n "$MANIFEST"
+          while read -r expected file; do
+            path="${file#./}"
+            path="${path%index.html}"
+            for attempt in {1..5}; do
+              if curl -fsSL --max-time 12 "$base/$path?rev=$GITHUB_SHA" -o "$RUNNER_TEMP/page" &&
+                 echo "$expected  $RUNNER_TEMP/page" | sha256sum --check --status; then
+                echo "Verified $file"
+                break
+              fi
+              if [[ "$attempt" == 5 ]]; then
+                echo "::error::Deployed file missing or incorrect at $file"
+                exit 1
+              fi
+              sleep 3
+            done
+          done <<< "$MANIFEST"

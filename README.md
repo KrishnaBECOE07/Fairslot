@@ -105,7 +105,7 @@ npm run demo
 
 Open [the operator console](http://127.0.0.1:4317/console). Select **Run live workload** to submit 115 jobs across four tenants. The demo starts one coordinator and three independent worker processes. The sample includes transient and exhausted failures.
 
-The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. [CI](.github/workflows/ci.yml) gates GitHub Pages deployment on the quality, database, browser and Docker checks, then verifies the published revision. The operator console and database stay on the coordinator.
+The [landing page](http://127.0.0.1:4317/), [sandbox](http://127.0.0.1:4317/demo/), [Fairness Lab](http://127.0.0.1:4317/lab/) and [guide](http://127.0.0.1:4317/docs/) are also available locally. For a static host, run `npm run build:demo` in a clean checkout and serve only `dist/` over HTTP. [CI](.github/workflows/ci.yml) gates GitHub Pages deployment on the quality, database, browser and Docker checks, then verifies the published revision and the SHA-256 checksum of every deployed file. The operator console and database stay on the coordinator.
 
 - **Overview** shows queue counts, worker slots, and recent jobs. Open a job to inspect its scheduling decision and audit history, cancel it, or replay a dead letter.
 - **Metrics** charts live worker and scheduler activity. [Inspect the last minute or five minutes](#live-metrics) and pause on any sample.
