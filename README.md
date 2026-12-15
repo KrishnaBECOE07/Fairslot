@@ -18,6 +18,8 @@
 
 **[Compare four schedulers in the Fairness Lab](https://krishnabecoe07.github.io/Fairslot/lab/)**. Start with **Mixed costs** and switch to **Service shares**. Northstar and Lumen have the same weight, but a Northstar job costs eight times as much. See how each policy divides the work, then change the estimates and rerun.
 
+**[Test adaptive costs](https://krishnabecoe07.github.io/Fairslot/lab/#costs)**. Give a 100 ms job and a 5,000 ms job the same declared cost. Drag the slider to see the scheduler learn, then try **Short jobs** to find a case where learning hurts fairness.
+
 **[Replay real worker metrics](https://krishnabecoe07.github.io/Fairslot/performance/)**. Follow a recorded PostgreSQL run from a 115-job burst to an isolated recovery drill. Select a point on any chart to compare queue wait, throughput, worker utilization and lock contention at the same instant.
 
 The public demo runs the scheduler’s tenant selection and service accounting in your browser. It simulates workers and leases on a virtual clock. Each tab has its own data, makes no API calls and requires no key. The recording below shows the local operator console with real worker processes.
@@ -31,6 +33,7 @@ The 24-second walkthrough follows a 115-job local workload, inspects and replays
 | Capability | What FairSlot does |
 | --- | --- |
 | Fair scheduling | Allocates dispatches by estimated job cost and tenant weight. Priority aging helps older eligible jobs advance within a tenant. |
+| Runtime estimation | Learns from successful completions per tenant and handler. Operators can compare estimates with declarations before opting into adaptive scheduling. |
 | Tenant isolation | Scopes API keys to tenant, worker, operator, or monitor access. Admission quotas and transactional slot limits protect shared capacity. |
 | Failure recovery | Uses durable leases, heartbeats, bounded retries, and stale-lease rejection. PostgreSQL lets two coordinators share the same ledger. |
 | Operator workflow | Shows dispatch decisions and job history. Supports cancellation and audited dead-letter replay from the console. |
@@ -285,6 +288,12 @@ To run the same ledger contract against PostgreSQL and test failover between two
 
 ## Benchmarks
 
+### Adaptive job costs
+
+In 18 local PostgreSQL runs covering 1,728 jobs, adaptive charging reduced the median gap from a 50/50 worker-time split from **32.50 to 8.33 percentage points** when both queues declared cost 1 for 100 ms and 500 ms jobs. For accurately priced 20 ms and 100 ms jobs, the gap grew from **5.08 to 20.06 points** because both runtimes round to one cost unit. The default `observe` mode learns while continuing to charge submitted costs.
+
+Run `npm run benchmark:adaptive` for the virtual-clock comparison or `npm run benchmark:adaptive:postgres` with `FAIRSLOT_TEST_DATABASE_URL` set to a test database. [Method, measured waits and trade-offs](docs/ADAPTIVE-COSTS.md) · [Raw PostgreSQL trials](docs/adaptive-postgres-2026-12-15.jsonl)
+
 ### Advanced Fairness Lab
 
 Open the [public lab](https://krishnabecoe07.github.io/Fairslot/lab/) or the [operator console lab](http://127.0.0.1:4317/console#lab). All four policies see the same jobs, grouped in tenant order and ready at time zero. They skip queues at their concurrency cap. FairSlot uses the [same selection and service accounting](src/policy.js) as the coordinator.
@@ -364,6 +373,7 @@ The table reports medians from three runs per configuration on one Windows machi
 | `FAIRSLOT_DATABASE_URL` | Coordinator | Unset. Set a PostgreSQL URL to use PostgreSQL. |
 | `FAIRSLOT_DATABASE_URL_FILE` | Coordinator | Alternative path to a file containing the PostgreSQL URL. |
 | `FAIRSLOT_LEASE_MS` | Coordinator | `6000` |
+| `FAIRSLOT_COST_MODE` | Coordinator | `observe`. Use `static` to stop learning or `adaptive` to apply learned costs after three samples. |
 | `FAIRSLOT_RECOVERY_DRILLS` | Coordinator | `0` for standalone use, `1` in Compose and `npm run demo`. Set to `0` to keep the timeline read-only. |
 | `FAIRSLOT_AGING_MS` | Coordinator | `30000` |
 | `FAIRSLOT_URL` | Worker | `http://127.0.0.1:4317` |

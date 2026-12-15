@@ -21,6 +21,89 @@ async function engine(t, open) {
 
 function contract(name, open) {
   describe(name, () => {
+    test('observations survive restart, charge future claims and leave keyed submissions intact', async (t) => {
+      const database = await open(t, true);
+      const observe = await database({});
+      const input = { kind: 'wait', tenant_id: 'northstar', cost: 2 };
+      const request = normalizeJob({ ...input, idempotency_key: 'adaptive-example' });
+      const { job } = await observe.submit(request);
+      for (let i = 0; i < 4; i++) {
+        if (i) await observe.submit(normalizeJob(input));
+        const work = await observe.claim('worker');
+        const decision = (await observe.getJob(work.id)).events.at(-1).details;
+        assert.equal(decision.cost, 2);
+        assert.equal(decision.cost_mode, 'observe');
+        assert.equal(decision.cost_samples, i);
+        assert.equal(decision.estimated_cost, i ? 5 : null);
+        await observe.finish(work.id, work.lease_token, { ok: true, handler_duration_ms: 500 });
+        await assert.rejects(
+          observe.finish(work.id, work.lease_token, { ok: true, handler_duration_ms: 5000 }),
+          { status: 409 },
+        );
+      }
+      await observe.close();
+      const active = await database({ costMode: 'adaptive' });
+      assert.equal((await active.submit(request)).job.id, job.id);
+      for (const [change, expected] of [
+        [{}, 5],
+        [{ kind: 'echo' }, 2],
+        [{ tenant_id: 'lumen' }, 2],
+      ]) {
+        await active.submit(normalizeJob({ ...input, ...change }));
+        const work = await active.claim('worker');
+        const d = (await active.getJob(work.id)).events.at(-1).details;
+        assert.equal(work.cost, 2);
+        assert.equal(d.declared_cost, 2);
+        assert.equal(d.cost, expected);
+        assert.equal(d.service_after - d.service_before, expected);
+        assert.equal(d.cost_source, expected === 5 ? 'history' : 'declared');
+        await active.finish(work.id, work.lease_token, { ok: true });
+      }
+      const { profiles } = (await active.dashboard()).estimator;
+      assert.equal(profiles.length, 1);
+      assert.equal(profiles[0].samples, 4);
+      const { totals } = await active.metrics();
+      assert.equal(
+        totals.find((r) => r.metric === 'dispatch_cost' && r.tenant_id === 'northstar').amount,
+        15,
+      );
+      await active.close();
+      const fixed = await database({ costMode: 'static' });
+      await fixed.submit(normalizeJob(input));
+      const work = await fixed.claim('worker');
+      assert.equal((await fixed.getJob(work.id)).events.at(-1).details.cost, 2);
+      await fixed.finish(work.id, work.lease_token, { ok: true, handler_duration_ms: 7000 });
+      await fixed.close();
+      assert.equal((await (await database({})).dashboard()).estimator.profiles[0].samples, 4);
+    });
+
+    test('concurrent successful finishes train once each while cancellations and failures are excluded', async (t) => {
+      const { store, submit } = await engine(t, open);
+      for (let i = 0; i < 5; i++) await submit({ max_attempts: 1 });
+      const [a, b] = await Promise.all([store.claim('a'), store.claim('b')]);
+      const success = { ok: true, handler_duration_ms: 800 };
+      await Promise.all([
+        store.finish(a.id, a.lease_token, success),
+        store.finish(b.id, b.lease_token, success),
+      ]);
+      const failed = await store.claim('a');
+      await store.finish(failed.id, failed.lease_token, {
+        ok: false,
+        retryable: false,
+        error: 'test',
+        handler_duration_ms: 9000,
+      });
+      const cancelled = await store.claim('a');
+      await store.cancel(cancelled.id, 'operator');
+      await store.finish(cancelled.id, cancelled.lease_token, { ...success, handler_duration_ms: 9000 });
+      const last = await store.claim('a');
+      await store.finish(last.id, last.lease_token, { ...success, handler_duration_ms: 300 });
+      const [profile] = (await store.dashboard()).estimator.profiles;
+      assert.equal(profile.samples, 3);
+      assert.equal(profile.ewma_ms, 700);
+      assert.equal(profile.estimated_cost, 7);
+    });
+
     test('retention preserves active work, keys, replay lineage and recent history', async (t) => {
       const { store, submit, advance } = await engine(t, open);
       async function finish(ok = true) {

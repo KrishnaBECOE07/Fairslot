@@ -4,7 +4,7 @@ import { lockWaitHistogram } from './metrics.js';
 import { tenants } from './scenario.js';
 import { Ledger } from './store.js';
 
-const migrations = ['001-initial.sql', '002-operations.sql', '003-metrics.sql']
+const migrations = ['001-initial.sql', '002-operations.sql', '003-metrics.sql', '004-cost-profiles.sql']
   .map((file) => new URL(`./migrations/${file}`, import.meta.url));
 
 class PostgresSession {

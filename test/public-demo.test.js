@@ -12,7 +12,8 @@ test('Pages build is self-contained under a project subpath and excludes operato
   const root = 'https://example.org/Fairslot/';
   assert.deepEqual([...files.keys()].sort(), [
     'demo/index.html', 'docs/index.html', 'index.html', 'lab/index.html', 'performance/index.html',
-    'src/lab.js', 'src/policy.js', 'src/scenario.js', 'web/public/charts.css', 'web/public/charts.js',
+    'src/cost-study.js', 'src/cost.js', 'src/lab.js', 'src/policy.js', 'src/scenario.js',
+    'web/public/charts.css', 'web/public/charts.js', 'web/public/cost-lab.js',
     'web/public/geist-LICENSE.txt', 'web/public/geist.woff2',
     'web/public/lab-worker.js', 'web/public/lab.css', 'web/public/lab.js',
     'web/public/main.js', 'web/public/mark.svg', 'web/public/preview.jpg', 'web/public/recording.js', 'web/public/replay.js',
@@ -34,7 +35,7 @@ test('Pages build is self-contained under a project subpath and excludes operato
       if (ref.startsWith('https://github.com/') || ref.startsWith('#')) continue;
       const absolute = new URL(ref, root + name).href;
       assert.ok(absolute.startsWith(root), absolute);
-      const path = absolute.slice(root.length);
+      const path = absolute.slice(root.length).split('#')[0];
       assert.ok(files.has(!path || path.endsWith('/') ? path + 'index.html' : path), absolute);
     }
   }

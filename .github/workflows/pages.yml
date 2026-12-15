@@ -55,7 +55,7 @@ jobs:
             sleep 5
           done
           test "$revision" = "$GITHUB_SHA"
-          for path in '' demo/ lab/ performance/ docs/ web/public/main.js web/public/lab-worker.js web/public/replay.js; do
+          for path in '' demo/ lab/ performance/ docs/ web/public/main.js web/public/lab-worker.js web/public/replay.js web/public/cost-lab.js src/cost-study.js src/cost.js; do
             curl -fsSL --max-time 10 --retry 3 "$base/$path?rev=$GITHUB_SHA" -o "$RUNNER_TEMP/page"
             test -s "$RUNNER_TEMP/page"
             if [[ "$path" != *.js ]]; then grep -q '<title>FairSlot' "$RUNNER_TEMP/page"; fi

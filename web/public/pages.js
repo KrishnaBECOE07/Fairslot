@@ -42,7 +42,7 @@ function home() {
   </section>
   <section class="comparison">
     <div class="split"><div><p class="eyebrow">Queue simulation</p><h2>Who gets the first 24 slots?</h2></div>
-    <a class="textlink" href="lab/">Open Fairness Lab ${icon('arrow')}</a></div>
+    <a class="textlink" href="lab/#costs">Explore adaptive costs ${icon('arrow')}</a></div>
     <div class="panel">
       <div class="scenario"><p>Northstar submits first. Three smaller tenants add 1,000 jobs.</p>
         <div class="actions">
@@ -62,7 +62,7 @@ function home() {
 const heading = (label, title, intro) => `<div class="heading"><p class="eyebrow">${label}</p><h1>${title}</h1><p>${intro}</p></div>`;
 
 function lab() {
-  return `${heading('Browser simulation', 'Fairness Lab', 'Run the same workload through four schedulers. Compare dispatch order, queue wait and service shares.')}
+  return `${heading('Browser simulation', 'Fairness Lab', 'Compare four scheduling policies or see how learning from job runtimes changes each tenant’s share of worker time.')}
     <div id="fairness-lab"></div>`;
 }
 

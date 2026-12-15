@@ -337,7 +337,7 @@ export function makeServer(store, {
 }
 
 export function startCoordinator({
-  production = false, revision = 'local', retentionDays = 0,
+  production = false, revision = 'local', retentionDays = 0, costMode = 'observe',
   recoveryDrills = false,
   host = '127.0.0.1', port = 4317, filename = resolve('data/fairslot.db'),
   key = '', credentials, publicOrigin, handlers, leaseMs = 6_000, agingMs = 30_000, store, log = createLogger('coordinator'),
@@ -356,7 +356,7 @@ export function startCoordinator({
   }
   if (!store) {
     if (filename !== ':memory:') mkdirSync(dirname(resolve(filename)), { recursive: true });
-    store = new Store(filename, { leaseMs, agingMs });
+    store = new Store(filename, { leaseMs, agingMs, costMode });
   }
   const server = makeServer(store, { key, credentials, localOnly, publicOrigin, handlers, log, recoveryDrills, production, revision });
   let pruning = false;

@@ -66,6 +66,21 @@ test('Fairness Lab runs a custom workload and exports results', async ({ page })
   expect(await file.failure()).toBeNull();
 });
 
+test('adaptive experiment shows both improvement and regression on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Explore adaptive costs' }).click();
+  await expect(page.locator('#cost-insight')).toContainText('reduces');
+  await expect(page.locator('#cost-bars')).toContainText('4.07 pp');
+  await page.getByLabel('Scenario').selectOption('short');
+  await expect(page.locator('#cost-insight')).toContainText('increases');
+  await page.getByLabel('Dispatches', { exact: true }).press('Home');
+  await expect(page.locator('#cost-position')).toHaveText('1');
+  expect(await page.locator('html').evaluate((root) => root.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.getByRole('button', { name: 'Scheduling policies' }).click();
+  await expect(page.locator('#fl-results')).toBeVisible();
+});
+
 test('performance replay jumps to the crash and reaches recovery', async ({ page }) => {
   await page.goto('/performance/');
   await page.getByRole('button', { name: 'Jump to drill' }).click();
@@ -94,6 +109,13 @@ test('operator pauses live metrics and inspects a recovered lease', async ({ pag
   await expect(page.locator('#follow-trace')).toBeEnabled();
   await page.locator('#follow-trace').click();
   await expect(page.locator('#trace-events button').last()).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#nav-overview').click();
+  await page.getByText('Runtime estimates', { exact: false }).first().click();
+  await expect(page.locator('#cost-mode')).toHaveText('observe');
+  await expect(page.locator('#cost-rows')).toContainText('Learning');
+  await page.locator('#nav-lab').click();
+  await page.getByRole('button', { name: 'Adaptive costs' }).click();
+  await expect(page.locator('#cost-experiment')).toBeVisible();
 });
 
 test('operator inspects a real dead letter and follows its replay audit trail', async ({ page, request }) => {

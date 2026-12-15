@@ -65,6 +65,11 @@ progress::-moz-progress-bar { background: var(--tenant, var(--muted)); border-ra
 .worker-footer strong { color: var(--ink); font: 600 12px/1.5 var(--mono); }
 
 .recent { margin-top: 18px; }
+.cost-profiles { margin-top: 18px; overflow: hidden; }
+.cost-profiles summary { padding: 16px 19px; font-size: 16px; font-weight: 580; cursor: pointer; }
+.cost-profiles summary::marker { color: var(--accent); }
+.cost-profiles .count-pill { margin-left: 8px; color: var(--accent); border-color: #4b3d72; background: #291e43; }
+.cost-profiles p { margin: 0 19px 14px; color: var(--muted); font-size: 13px; }
 select, input { min-height: 38px; font-size: 13px; }
 tbody tr:hover td { background-color: #ffffff04; }
 .recent { scroll-margin-top: 20px; }

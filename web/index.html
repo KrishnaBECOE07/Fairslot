@@ -92,6 +92,16 @@
         </section>
       </div>
 
+      <details class="panel cost-profiles">
+        <summary>Runtime estimates <span class="count-pill" id="cost-mode"></span></summary>
+        <p id="cost-policy"></p>
+        <div class="table-wrap">
+          <table><thead><tr><th>Tenant</th><th>Handler</th><th>Samples</th><th>Last runtime</th><th>Smoothed runtime</th><th>Last declared</th><th>Estimate</th></tr></thead>
+            <tbody id="cost-rows"></tbody>
+          </table>
+        </div>
+      </details>
+
       <section id="recent-jobs" class="panel recent">
         <div class="panel-head">
           <div><h2>Recent jobs</h2><p>Open a job to see its dispatch decision and attempt history.</p></div>
@@ -189,7 +199,7 @@
     <section id="lab" aria-labelledby="lab-heading" hidden>
       <div class="page-head">
         <div><p class="eyebrow">Scheduler comparison</p><h1 id="lab-heading">Fairness Lab</h1>
-        <p class="lede">Simulate four scheduling policies in your browser. Live queues stay unchanged.</p></div>
+        <p class="lede">Compare policies and adaptive costs in your browser. Live queues stay unchanged.</p></div>
       </div>
       <div id="fairness-lab"></div>
     </section>

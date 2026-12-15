@@ -1,6 +1,13 @@
 import { parseCredentials, readSecret } from './auth.js';
 import { integer } from './validation.js';
 
+export function costMode(value = 'observe') {
+  if (!['static', 'observe', 'adaptive'].includes(value)) {
+    throw new Error('FAIRSLOT_COST_MODE must be static, observe or adaptive.');
+  }
+  return value;
+}
+
 export function productionMode(env) {
   const mode = env.FAIRSLOT_MODE ?? (env.NODE_ENV === 'production' ? 'production' : 'demo');
   if (!['demo', 'production'].includes(mode)) throw new Error('FAIRSLOT_MODE must be demo or production.');
@@ -61,6 +68,7 @@ export function coordinatorConfig(env = process.env) {
     key,
     databaseUrl,
     revision: revision(env),
+    costMode: costMode(env.FAIRSLOT_COST_MODE),
     host: env.FAIRSLOT_HOST ?? (production ? '0.0.0.0' : '127.0.0.1'),
     port: integer(Number(env.FAIRSLOT_PORT ?? env.PORT ?? 4317), production ? 1 : 0, 65535, 'port'),
     filename: env.FAIRSLOT_DB,

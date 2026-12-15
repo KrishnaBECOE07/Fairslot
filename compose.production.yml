@@ -17,6 +17,7 @@ services:
       FAIRSLOT_MODE: production
       FAIRSLOT_PUBLIC_ORIGIN: '${FAIRSLOT_PUBLIC_ORIGIN:?Set the public HTTPS origin}'
       FAIRSLOT_CREDENTIALS_FILE: /run/secrets/credentials
+      FAIRSLOT_COST_MODE: '${FAIRSLOT_COST_MODE:-observe}'
       FAIRSLOT_DATABASE_URL_FILE: /run/secrets/database_url
       FAIRSLOT_RETENTION_DAYS: '${FAIRSLOT_RETENTION_DAYS:-0}'
     secrets: [credentials, database_url]

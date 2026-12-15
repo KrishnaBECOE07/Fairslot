@@ -35,7 +35,7 @@ Job transitions update durable Prometheus counters and histogram bins in the sam
 4. Charge the selected tenant estimated job cost divided by tenant weight. Persist that charge, the selected effective service as the new global floor, the job lease, and the dispatch explanation in one transaction. The global floor limits credit accumulated while idle or quota-blocked.
 5. Let eligible tenants borrow idle capacity. A weight is a relative service share among continuously eligible tenants with accurate cost estimates. Running jobs occupy slots until completion, retry, or lease expiry.
 
-The release should report estimated service fairness and real execution time separately. Long jobs, skewed estimates, and caps affect observed share and tail latency.
+The [runtime estimator](ADAPTIVE-COSTS.md) tracks successful handler durations per tenant and job type. Observation mode keeps declared charges. Adaptive mode uses the bounded moving average after three samples. The Fairness Lab and PostgreSQL benchmark compare actual worker time separately from estimated service. Long jobs, skewed estimates and caps affect observed share and tail latency. Automatic worker concurrency tuning remains open.
 
 ## Delivery semantics
 

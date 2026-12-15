@@ -61,6 +61,14 @@ Use `/health` for process liveness and `/ready` for traffic routing. A database 
 
 ## Runtime settings
 
+### Runtime estimation and schema version 4
+
+Back up the database and verify a restore before upgrading. Drain workers and stop older coordinators before starting the new version. Startup adds the `cost_profiles` table and its index on SQLite and PostgreSQL. Older coordinators reject the newer schema. Restoring a version 3 backup loses later writes, so plan for reconciliation before a binary rollback.
+
+Set `FAIRSLOT_COST_MODE` consistently across all coordinators. The default `observe` learns while charging declared costs. Compare **Runtime estimates** with actual work and inspect claim events before considering `adaptive`. Switching back to `observe` restores declared charges on future claims. Existing service balances remain intact. Use `static` to stop reading and updating profiles. Job retention leaves profile aggregates in place, including the last runtime and declared cost for each tenant and handler. [Policy and measured trade-offs](ADAPTIVE-COSTS.md)
+
+### Coordinator and worker settings
+
 The image defaults to production through `NODE_ENV=production`. The local [demo stack](../docker-compose.yml) explicitly selects `FAIRSLOT_MODE=demo`. Never point that stack at a production database.
 
 - The production CLI requires PostgreSQL, scoped credentials and an exact HTTPS origin without a trailing slash. Clear `FAIRSLOT_DB` and `FAIRSLOT_KEY`. The host defaults to `0.0.0.0` in production. For direct process hosting, `FAIRSLOT_PORT` takes precedence over `PORT`, then 4317. In Compose, `FAIRSLOT_PORT` controls the loopback host port.

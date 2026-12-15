@@ -53,7 +53,7 @@ function lockConsole(message = '') {
   byId('console').hidden = true;
   byId('job-detail').close();
   byId('detail-content').replaceChildren();
-  for (const id of ['job-rows', 'tenant-rows', 'workers']) byId(id).replaceChildren();
+  for (const id of ['job-rows', 'tenant-rows', 'workers', 'cost-rows', 'cost-mode', 'cost-policy']) byId(id).replaceChildren();
   tenantNames.clear();
   previousJobs = '';
   for (const total of document.querySelectorAll('.stat strong')) total.textContent = '—';
@@ -125,6 +125,20 @@ function renderTenants(tenants) {
   }));
 }
 
+function renderEstimates({ mode, profiles, minimum_samples, unit_ms }) {
+  byId('cost-mode').textContent = mode;
+  const policy = mode === 'adaptive'
+    ? `Estimates replace declared costs after ${minimum_samples} measured successes.`
+    : 'The scheduler charges declared costs.';
+  byId('cost-policy').textContent = mode === 'static' ? 'Learning is off. The scheduler charges declared costs.' :
+    `${policy} One unit is ${unit_ms} ms. Showing the 50 most recent tenant and handler pairs.`;
+  const rows = profiles.map(p => row(tenantLabel(p.tenant_id), p.kind, numbers.format(p.samples),
+    duration(p.last_duration_ms), duration(Math.round(p.ewma_ms)), p.last_declared_cost,
+    p.samples < minimum_samples ? p.estimated_cost + ' · Learning' : p.estimated_cost));
+  if (!rows.length && mode !== 'static') rows.push(emptyRow('Waiting for a successful timed job.', 7));
+  byId('cost-rows').replaceChildren(...rows);
+}
+
 function renderWorkers(workers, leaseMs) {
   byId('worker-count').textContent = `${workers.length} online`;
   byId('lease-duration').textContent = duration(leaseMs);
@@ -170,6 +184,7 @@ async function refreshDashboard() {
     const ready = data.tenants.reduce((sum, tenant) => sum + tenant.ready, 0);
     byId('queue-subtitle').textContent = `${numbers.format(ready)} ready · ${numbers.format(data.counts.queued - ready)} scheduled`;
     renderTenants(data.tenants);
+    renderEstimates(data.estimator);
     renderWorkers(data.workers, data.lease_ms);
     renderJobs(data.jobs, filter);
     byId('last-updated').textContent = `Updated ${time.format(data.at)}`;
@@ -198,12 +213,15 @@ function describeEvent({ event, details }) {
       `${priorities[details.priority]} priority within the tenant.`;
     const display = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const workerSlots = details.worker_slots === undefined ? '' : ` Worker leases ${details.worker_running}/${details.worker_slots}.`;
-    return `${details.worker_id} claimed attempt ${details.attempt}. Lowest virtual service among ${details.eligible_tenants} eligible tenants. Estimated cost ${details.cost} ÷ weight ${details.weight} moved service from ${display.format(details.service_before)} to ${display.format(details.service_after)}. Tenant leases ${details.running}/${details.max_running}.${workerSlots} ${rule}`;
+    const estimate = details.cost_mode
+      ? ` Mode ${details.cost_mode}. Declared ${details.declared_cost}, estimated ${details.estimated_cost ?? '—'} from ${details.cost_samples} samples. Charged from ${details.cost_source === 'history' ? 'history' : 'the declaration'}.` : '';
+    return `${details.worker_id} claimed attempt ${details.attempt}. Lowest virtual service among ${details.eligible_tenants} eligible tenants.${estimate} Charged cost ${details.cost} ÷ weight ${details.weight} moved service from ${display.format(details.service_before)} to ${display.format(details.service_after)}. Tenant leases ${details.running}/${details.max_running}.${workerSlots} ${rule}`;
   }
   if (event === 'submitted') return details.replay_of
     ? `${details.actor} replayed job ${details.replay_of.slice(0, 8)}. Eligible at ${time.format(details.available_at)}.`
     : `Eligible at ${time.format(details.available_at)}.`;
-  if (event === 'succeeded') return `Attempt ${details.attempt} completed on ${details.worker_id}.`;
+  if (event === 'succeeded') return `Attempt ${details.attempt} completed on ${details.worker_id}.` +
+    (details.handler_duration_ms == null ? '' : ' Handler time ' + duration(details.handler_duration_ms) + '.');
   if (event === 'retry_scheduled') return `${details.error}. Available again at ${time.format(details.available_at)}.`;
   if (event === 'cancellation_requested') return `${details.actor} requested cancellation of attempt ${details.attempt}.`;
   if (event === 'cancelled') {

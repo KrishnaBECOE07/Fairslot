@@ -1,4 +1,5 @@
 import { names, limits, policies, toCSV } from '../../src/lab.js';
+import { mountLabViews } from './cost-lab.js';
 
 const presets = {
   'Mixed costs': { workers: 4, rows: [[1200, 2, 1000, 8], [800, 2, 125, 1], [800, 1, 250, 2], [800, 1, 500, 4]] },
@@ -58,9 +59,9 @@ function editor() {
   </form></dialog>`;
 }
 
-export function mountLab(root) {
+export function mountLab(container) {
+  const root = mountLabViews(container);
   const find = selector => root.querySelector(selector);
-  root.classList.add('fl');
   root.innerHTML = `<div class="fl-bar">
     <div class="fl-group" id="fl-presets" role="group" aria-label="Workload presets">
       ${Object.keys(presets).map(name => `<button>${name}</button>`).join('')}

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { costMode } from './config.js';
+import { dispatchCost, minimumSamples, costUnitMs, observeDuration } from './cost.js';
 import { recordJobMetrics } from './metrics.js';
 import { chargeService, selectTenant } from './policy.js';
 import { SQLite } from './sqlite.js';
@@ -14,8 +16,9 @@ function publicJob(row) {
 }
 
 export class Ledger {
-  constructor(database, { leaseMs = 6_000, agingMs = 30_000, schedulerLockWait } = {}) {
+  constructor(database, { leaseMs = 6_000, agingMs = 30_000, schedulerLockWait, costMode: mode } = {}) {
     this.database = database;
+    this.costMode = costMode(mode);
     this.leaseMs = leaseMs;
     this.agingMs = agingMs;
     this.schedulerLockWait = schedulerLockWait;
@@ -220,6 +223,25 @@ export class Ledger {
     });
   }
 
+  async profile(db, job) {
+    if (this.costMode === 'static') return null;
+    return db.one('SELECT samples, ewma_ms FROM cost_profiles WHERE tenant_id = ? AND kind = ?',
+      job.tenant_id, job.kind);
+  }
+
+  // The scheduler lock serializes updates even if another coordinator finishes a
+  // second lease for this tenant and handler at the same time.
+  async learn(db, job, duration, now) {
+    const next = observeDuration(await this.profile(db, job), duration);
+    await db.run(`INSERT INTO cost_profiles
+      (tenant_id, kind, samples, ewma_ms, last_duration_ms, last_declared_cost, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (tenant_id, kind) DO UPDATE SET samples = excluded.samples, ewma_ms = excluded.ewma_ms,
+        last_duration_ms = excluded.last_duration_ms, last_declared_cost = excluded.last_declared_cost,
+        updated_at = excluded.updated_at`,
+    job.tenant_id, job.kind, next.samples, next.ewma_ms, duration, job.cost, now);
+  }
+
   claim(worker, { requireRegistration = false, maxSlots = 64, drill } = {}) {
     return this.database.transaction(async (db) => {
       const now = await db.now();
@@ -274,7 +296,8 @@ export class Ledger {
         const previous = await db.one('SELECT event, details FROM job_events WHERE job_id = ? ORDER BY seq DESC LIMIT 1', job.id);
         reclaimed = previous?.event === 'retry_scheduled' && JSON.parse(previous.details).reason === 'lease_expired';
       }
-      const charged = chargeService(service, job.cost, tenant.weight);
+      const decision = dispatchCost(this.costMode, job.cost, await this.profile(db, job));
+      const charged = chargeService(service, decision.cost, tenant.weight);
       const token = randomUUID();
       const dispatch = state.dispatches + 1;
       await db.run('UPDATE scheduler_state SET floor = ?, dispatches = ? WHERE id = 1', service, dispatch);
@@ -289,7 +312,7 @@ export class Ledger {
         worker_id: worker, attempt: job.attempts + 1, dispatch, lease_until: now + this.leaseMs,
         ...(reclaimed && { reclaimed: true }),
         eligible_tenants: candidates.length, service_before: service, service_after: charged,
-        weight: tenant.weight, cost: job.cost, priority: job.priority,
+        weight: tenant.weight, ...decision, priority: job.priority,
         running: tenant.running + 1, max_running: tenant.max_running,
         queue_wait_ms: Math.max(0, now - job.available_at),
         ...(workerSlots !== null && { worker_running: workerRunning + 1, worker_slots: workerSlots }),
@@ -328,6 +351,9 @@ export class Ledger {
       if (job.cancel_requested_at !== null) {
         await this.markCancelled(db, job, now, { reason: 'worker_finished', worker_id: job.worker_id, ...timing });
       } else if (outcome.ok) {
+        if (this.costMode !== 'static' && timing.handler_duration_ms !== undefined) {
+          await this.learn(db, job, timing.handler_duration_ms, now);
+        }
         await db.run(`
           UPDATE jobs SET status = 'succeeded', updated_at = ?, result = ?,
             lease_token = NULL, lease_until = NULL, worker_id = NULL WHERE id = ?
@@ -486,7 +512,15 @@ export class Ledger {
         FROM workers w WHERE w.last_seen >= ? ORDER BY w.id
       `, now - Math.max(10_000, this.leaseMs * 2));
       const { dispatches } = await db.one('SELECT dispatches FROM scheduler_state WHERE id = 1');
-      return { at: now, counts, tenants: records, jobs, workers, lease_ms: this.leaseMs, dispatches };
+      const profiles = this.costMode === 'static' ? [] : await db.all(`SELECT * FROM cost_profiles
+        ORDER BY updated_at DESC, tenant_id, kind LIMIT 50`);
+      const estimator = {
+        mode: this.costMode, minimum_samples: minimumSamples, unit_ms: costUnitMs,
+        profiles: profiles.map(profile => ({
+          ...profile, estimated_cost: dispatchCost(this.costMode, profile.last_declared_cost, profile).estimated_cost,
+        })),
+      };
+      return { at: now, counts, tenants: records, jobs, workers, lease_ms: this.leaseMs, dispatches, estimator };
     }, { readOnly: true });
   }
 }
